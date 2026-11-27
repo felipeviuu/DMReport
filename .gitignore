@@ -1,0 +1,17 @@
+# Compilación de Swift (incluye rutas absolutas de tu equipo)
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+DerivedData/
+
+# App empaquetada (se genera con ./build-app.sh)
+dist/
+
+# macOS
+.DS_Store
+._*
+
+# Proyectos y reportes generados (pueden contener datos de producción)
+*.reportevideo
+*.pdf
+*.csv

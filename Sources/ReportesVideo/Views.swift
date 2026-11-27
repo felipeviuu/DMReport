@@ -1,0 +1,540 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+@main
+struct ReportesVideoApp: App {
+    @State private var model = AppModel()
+
+    init() {
+        NSApplication.shared.setActivationPolicy(.regular)
+    }
+
+    var body: some Scene {
+        WindowGroup("Reportes Video") {
+            ContentView()
+                .environment(model)
+                .frame(minWidth: 1000, minHeight: 640)
+                .onAppear { NSApp.activate(ignoringOtherApps: true) }
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Nuevo proyecto") { model.newProject() }.keyboardShortcut("n")
+                Button("Abrir proyecto…") { model.openProject() }.keyboardShortcut("o")
+                Divider()
+                Button("Agregar disco o días…") { model.chooseFolders() }.keyboardShortcut("a", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Guardar proyecto") { model.saveProject() }.keyboardShortcut("s")
+                Button("Guardar proyecto como…") { model.saveProject(as: true) }.keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+        }
+    }
+}
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationSplitView {
+            Sidebar().navigationSplitViewColumnWidth(min: 230, ideal: 270)
+        } detail: {
+            switch model.selection {
+            case .day(let id):
+                if let i = model.dayIndex(id) { DayDetailView(day: $model.days[i]) } else { ProjectForm() }
+            case .roll(let dayID, let rollID):
+                if let i = model.dayIndex(dayID), let r = model.days[i].rolls.firstIndex(where: { $0.id == rollID }) {
+                    RollDetailView(roll: $model.days[i].rolls[r], verifications: model.days[i].verifications(for: model.days[i].rolls[r].url))
+                } else { ProjectForm() }
+            case .sound(let dayID):
+                if let i = model.dayIndex(dayID) { SoundDetailView(day: $model.days[i]) } else { ProjectForm() }
+            default:
+                ProjectForm()
+            }
+        }
+        .toolbar { MainToolbar() }
+        .safeAreaInset(edge: .bottom) { StatusBar() }
+        .onChange(of: model.project) { model.scheduleAutosave() }
+        .onChange(of: model.days) { model.scheduleAutosave() }
+        .onChange(of: model.thumbnailsPerClip) { model.scheduleAutosave() }
+        .alert("Error", isPresented: .constant(model.errorMessage != nil)) {
+            Button("OK") { model.errorMessage = nil }
+        } message: { Text(model.errorMessage ?? "") }
+    }
+}
+
+// MARK: - Barra lateral
+
+struct Sidebar: View {
+    @Environment(AppModel.self) private var model
+    @State private var dropTargeted = false
+    @State private var expanded: Set<UUID> = []
+
+    var body: some View {
+        @Bindable var model = model
+        List(selection: $model.selection) {
+            Label("Datos del reporte", systemImage: "doc.text").tag(SidebarItem.project)
+            Section("Días de rodaje") {
+                ForEach(model.days) { d in
+                    DisclosureGroup(isExpanded: Binding(get: { expanded.contains(d.id) },
+                                                        set: { if $0 { expanded.insert(d.id) } else { expanded.remove(d.id) } })) {
+                        ForEach(d.rolls) { r in
+                            HStack {
+                                Label(r.label, systemImage: "film")
+                                Spacer()
+                                if r.manualVerification.isEmpty {
+                                    VerificationDot(records: d.verifications(for: r.url))
+                                } else {
+                                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).help("Confirmado por el DIT")
+                                }
+                            }
+                            .tag(SidebarItem.roll(day: d.id, roll: r.id))
+                        }
+                        if !d.sound.isEmpty {
+                            Label("Sonido (\(d.soundCount))", systemImage: "waveform").tag(SidebarItem.sound(day: d.id))
+                        }
+                    } label: {
+                        HStack {
+                            Image(systemName: d.analyzed ? "calendar" : "calendar.badge.clock")
+                                .foregroundStyle(d.analyzed ? Color.accentColor : .secondary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(d.label).lineLimit(1)
+                                Text(d.analyzed ? "\(d.rolls.count) rollos · \(d.clipCount) clips" + (d.soundCount > 0 ? " · \(d.soundCount) wav" : "")
+                                                : (d.displayDate ?? "Sin analizar"))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .tag(SidebarItem.day(d.id))
+                        .contextMenu {
+                            Button("Analizar este día") { model.analyze(dayIDs: [d.id]) }.disabled(model.isAnalyzing)
+                            Button("Exportar PDF de este día…") { model.exportDayPDF(d.id) }.disabled(!d.analyzed || model.isExporting)
+                            Button("Mostrar en Finder") { NSWorkspace.shared.activateFileViewerSelecting([d.url]) }
+                            Divider()
+                            Button("Quitar del reporte", role: .destructive) { model.removeDay(d.id) }
+                        }
+                    }
+                }
+                if model.days.isEmpty {
+                    Text("Arrastra aquí el disco del rodaje, uno o varios días, o usa +").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 2).padding(4) } }
+        .dropDestination(for: URL.self) { urls, _ in
+            model.addLocations(urls); return true
+        } isTargeted: { dropTargeted = $0 }
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Button { model.chooseFolders() } label: { Image(systemName: "plus") }.help("Agregar disco, días o carpetas")
+                Button {
+                    if case .day(let id) = model.selection { model.removeDay(id) }
+                } label: { Image(systemName: "minus") }
+                    .help("Quitar el día seleccionado")
+                    .disabled({ if case .day = model.selection { return false }; return true }())
+                Spacer()
+            }
+            .buttonStyle(.borderless)
+            .padding(8)
+        }
+    }
+}
+
+struct VerificationDot: View {
+    let records: [VerificationRecord]
+    var body: some View {
+        if records.isEmpty {
+            EmptyView()
+        } else if records.allSatisfy(\.isOK) {
+            Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).help("Copia verificada (Bitmatch)")
+        } else {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("Revisar la copia")
+        }
+    }
+}
+
+struct VerificationBadge: View {
+    let records: [VerificationRecord]
+    var body: some View {
+        if records.isEmpty {
+            Text("Sin reporte de copia").foregroundStyle(.secondary)
+        } else if records.allSatisfy(\.isOK) {
+            Label("Verificado · seguro borrar", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+        } else {
+            Label(records.first { !$0.isOK }?.statusText ?? "Revisar", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+    }
+}
+
+// MARK: - Barra de herramientas
+
+struct MainToolbar: ToolbarContent {
+    @Environment(AppModel.self) private var model
+
+    private var selectedDay: UUID? {
+        switch model.selection {
+        case .day(let d), .roll(let d, _), .sound(let d): return d
+        default: return nil
+        }
+    }
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            if model.isAnalyzing {
+                Button { model.cancelAnalysis() } label: { Label("Cancelar", systemImage: "stop.fill") }
+            } else {
+                Menu {
+                    Button("Analizar días nuevos") { model.analyze(all: false) }.disabled(model.pendingCount == 0)
+                    if let d = selectedDay { Button("Volver a analizar el día seleccionado") { model.analyze(dayIDs: [d]) } }
+                    Button("Volver a analizar todo") { model.analyze(all: true) }
+                } label: {
+                    Label("Analizar", systemImage: "wand.and.stars")
+                } primaryAction: {
+                    model.analyze(all: model.pendingCount == 0)
+                }
+                .disabled(model.days.isEmpty)
+                .help("Leer clips, sonido y reportes de copia")
+            }
+
+            Button { model.preview() } label: { Label("Vista previa", systemImage: "eye") }
+                .disabled(!model.canExport)
+                .help("Abrir el reporte en el navegador")
+
+            Menu {
+                Button("Exportar todo (master, PDF por día, HTML y CSV)…") { model.exportAll() }
+                Divider()
+                Button("Master PDF…") { model.exportMasterPDF() }
+                if let d = selectedDay, let day = model.days.first(where: { $0.id == d }) {
+                    Button("PDF de \(day.label)…") { model.exportDayPDF(d) }.disabled(!day.analyzed)
+                }
+                Button("HTML…") { model.exportHTML() }
+                Button("CSV (Excel)…") { model.exportCSV() }
+            } label: { Label("Exportar", systemImage: "square.and.arrow.up") }
+                .disabled(!model.canExport)
+                .help(model.canExport ? "Exportar el reporte" : "Analiza todos los días antes de exportar")
+        }
+    }
+}
+
+struct StatusBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.isAnalyzing || model.isExporting || model.statusMessage != nil {
+            HStack(spacing: 10) {
+                if model.isAnalyzing {
+                    if model.progressTotal > 0 {
+                        ProgressView(value: Double(model.progressDone), total: Double(model.progressTotal)).frame(width: 200)
+                        Text("\(model.progressDone) de \(model.progressTotal)").monospacedDigit()
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(model.progressFile).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                } else if model.isExporting {
+                    ProgressView().controlSize(.small)
+                    Text(model.statusMessage ?? "Creando PDF…")
+                } else if let s = model.statusMessage {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(s)
+                }
+                Spacer()
+            }
+            .font(.callout)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+}
+
+// MARK: - Datos del reporte
+
+struct ProjectForm: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section("Encabezado del reporte") {
+                TextField("Título", text: $model.project.title)
+                TextField("Producción / proyecto", text: $model.project.production)
+                TextField("Cliente", text: $model.project.client)
+                TextField("Empresa", text: $model.project.company)
+                TextField("Operador / DIT", text: $model.project.operatorName)
+                DatePicker("Fecha del reporte", selection: $model.project.date, displayedComponents: .date)
+            }
+            Section("Notas generales") {
+                TextEditor(text: $model.project.notes).frame(minHeight: 80).font(.body)
+            }
+            Section("Opciones de análisis") {
+                Picker("Miniaturas por clip", selection: $model.thumbnailsPerClip) {
+                    Text("Ninguna").tag(0)
+                    ForEach([1, 3], id: \.self) { Text("\($0)").tag($0) }
+                }
+                LabeledContent("ffmpeg / ffprobe") {
+                    Text(Tools.ffprobe != nil ? "Encontrado (para MXF, MKV, AVI…)" : "No instalado: solo MOV, MP4 y M4V")
+                        .foregroundStyle(Tools.ffprobe != nil ? Color.secondary : Color.orange)
+                }
+            }
+            if !model.days.isEmpty {
+                Section("Resumen del rodaje") {
+                    LabeledContent("Días", value: "\(model.days.count)")
+                    LabeledContent("Clips de cámara", value: "\(model.days.map(\.clipCount).reduce(0, +))")
+                    LabeledContent("Duración de cámara", value: Format.duration(model.days.map(\.totalDuration).reduce(0, +)))
+                    LabeledContent("Tamaño de cámara", value: Format.bytes(model.days.map(\.totalBytes).reduce(0, +)))
+                    LabeledContent("Archivos de sonido", value: "\(model.days.map(\.soundCount).reduce(0, +))")
+                    let ok = model.days.map(\.copyStatus.ok).reduce(0, +), total = model.days.map(\.copyStatus.total).reduce(0, +)
+                    LabeledContent("Carpetas verificadas", value: total == 0 ? "—" : "\(ok) de \(total)")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Datos del reporte")
+    }
+}
+
+// MARK: - Día
+
+struct DayDetailView: View {
+    @Binding var day: DayEntry
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Nombre en el reporte", text: $day.label)
+                DatePicker("Fecha de rodaje", selection: Binding(get: { day.date ?? Date() }, set: { day.date = $0 }), displayedComponents: .date)
+                TextField("Notas del día", text: $day.notes, axis: .vertical).lineLimit(2...6)
+            } header: {
+                HStack {
+                    Text(day.url.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    Spacer()
+                    Button("Analizar este día") { model.analyze(dayIDs: [day.id]) }.disabled(model.isAnalyzing)
+                    Button("Exportar PDF del día…") { model.exportDayPDF(day.id) }.disabled(!day.analyzed || model.isExporting)
+                }
+            }
+
+            Section {
+                if day.attachedPDFs.isEmpty {
+                    Text(day.analyzed ? "No se encontró un camera report PDF en la carpeta del día." : "Se detecta al analizar el día.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(day.attachedPDFs, id: \.self) { url in
+                    HStack {
+                        Image(systemName: "doc.richtext").foregroundStyle(.red)
+                        Text(url.lastPathComponent)
+                        if !FileManager.default.fileExists(atPath: url.path) { Text("(no encontrado)").foregroundStyle(.orange) }
+                        Spacer()
+                        Button("Abrir") { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+                        Button { model.removePDF(url, from: day.id) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).help("No anexar este PDF")
+                    }
+                }
+                Button("Agregar PDF…") { model.addPDF(to: day.id) }
+            } header: {
+                Text("Camera reports anexados (van al final del día en el PDF)")
+            }
+
+            if day.analyzed {
+                Section("Rollos de cámara") {
+                    if day.rolls.isEmpty { Text("No se encontraron clips de video.").foregroundStyle(.secondary) }
+                    ForEach(day.rolls) { r in
+                        HStack {
+                            Image(systemName: "film")
+                            VStack(alignment: .leading) {
+                                Text(r.label)
+                                Text("\(r.clips.count) clips · \(Format.duration(r.totalDuration)) · \(Format.bytes(r.totalBytes))" + (r.aleFile != nil ? " · ALE" : ""))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if r.manualVerification.isEmpty {
+                                VerificationBadge(records: day.verifications(for: r.url)).font(.caption)
+                            } else {
+                                Label("Confirmado por DIT", systemImage: "checkmark.seal.fill").foregroundStyle(.green).font(.caption)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.selection = .roll(day: day.id, roll: r.id) }
+                    }
+                }
+                if !day.sound.isEmpty {
+                    Section("Sonido") {
+                        ForEach(day.sound) { g in
+                            HStack {
+                                Image(systemName: "waveform")
+                                VStack(alignment: .leading) {
+                                    Text(g.label)
+                                    Text("\(g.files.count) archivos · \(Format.duration(g.totalDuration)) · \(Format.bytes(g.totalBytes))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                VerificationBadge(records: day.verifications(for: g.url)).font(.caption)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture { model.selection = .sound(day: day.id) }
+                        }
+                    }
+                }
+                Section("Reportes de copia (Bitmatch)") {
+                    if day.verifications.isEmpty {
+                        Text("No hay reportes BitMatch_Report_*.json en este día.").foregroundStyle(.secondary)
+                    }
+                    ForEach(day.verifications) { v in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(v.sourceName + (v.notes.map { " · \($0)" } ?? ""))
+                                Text("\(v.fileCount) archivos · \(Format.bytes(v.totalBytes))" + (v.mode.map { " · \($0)" } ?? "")
+                                     + (v.timestamp.map { " · " + Format.dateTime.string(from: $0) } ?? ""))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            VerificationBadge(records: [v]).font(.caption)
+                        }
+                    }
+                }
+            } else {
+                Section {
+                    Label("Pulsa Analizar para leer los clips, el sonido y los reportes de copia de este día.", systemImage: "wand.and.stars")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(day.label + (day.displayDate.map { " · \($0)" } ?? ""))
+    }
+}
+
+// MARK: - Rollo
+
+struct RollDetailView: View {
+    @Binding var roll: FolderEntry
+    let verifications: [VerificationRecord]
+    @State private var selectedClip: ClipInfo.ID?
+
+    var body: some View {
+        VSplitView {
+            Form {
+                Section {
+                    TextField("Nombre en el reporte", text: $roll.label)
+                    HStack {
+                        TextField("Cámara", text: $roll.camera, prompt: Text(suggestedCamera ?? "p. ej. Cámara A"))
+                        if roll.camera.isEmpty, let s = suggestedCamera {
+                            Button("Usar \"\(s)\"") { roll.camera = s }.buttonStyle(.link)
+                        }
+                    }
+                    TextField("Rollo / tarjeta", text: $roll.roll, prompt: Text("p. ej. A014"))
+                    TextField("Lugar", text: $roll.location)
+                    TextField("Notas del rollo", text: $roll.notes, axis: .vertical).lineLimit(2...5)
+                    LabeledContent("Copia (Bitmatch)") { VerificationBadge(records: verifications) }
+                    TextField("Confirmación del DIT", text: $roll.manualVerification,
+                              prompt: Text("p. ej. Re-verificado con BitMatch Check contra MHL: 17/17 intactos"), axis: .vertical)
+                        .lineLimit(1...3)
+                        .help("Si la copia se confirmó por otro medio, escríbelo aquí: el rollo aparecerá como confirmado por el DIT en el reporte.")
+                    if let ale = roll.aleFile { LabeledContent("Metadatos", value: ale) }
+                } header: {
+                    HStack {
+                        Text(roll.url.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        Spacer()
+                        Text("\(roll.clips.count) clips · \(Format.duration(roll.totalDuration)) · \(Format.bytes(roll.totalBytes))")
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .frame(minHeight: 260, idealHeight: 330)
+
+            if roll.clips.isEmpty {
+                ContentUnavailableView("No hay clips", systemImage: "film", description: Text("No se encontraron archivos de video en este rollo."))
+            } else {
+                Table($roll.clips, selection: $selectedClip) {
+                    TableColumn("") { $c in Thumb(data: c.thumbnails.first) }.width(80)
+                    TableColumn("Archivo") { $c in
+                        VStack(alignment: .leading) {
+                            Text(c.fileName)
+                            if let e = c.error { Text(e).font(.caption).foregroundStyle(.red) }
+                        }
+                    }.width(min: 140, ideal: 210)
+                    TableColumn("Duración") { $c in Text(Format.duration(c.duration)).monospacedDigit() }.width(60)
+                    TableColumn("TC inicio") { $c in Text(c.timecode ?? "—").monospacedDigit() }.width(85)
+                    TableColumn("Resolución") { $c in Text(c.resolutionText ?? "—") }.width(85)
+                    TableColumn("FPS") { $c in Text(Format.fps(c.frameRate)) }.width(45)
+                    TableColumn("Códec") { $c in Text(c.codec ?? "—") }.width(min: 70, ideal: 120)
+                    TableColumn("ISO · WB") { $c in Text([c.iso, c.whiteBalance].compactMap { $0 }.joined(separator: " · ").ifEmpty("—")) }.width(min: 70, ideal: 95)
+                    TableColumn("Cámara") { $c in Text(c.cameraText ?? "—") }.width(min: 70, ideal: 110)
+                    TableColumn("Nota") { $c in TextField("Nota…", text: $c.userNote).textFieldStyle(.plain) }.width(min: 100, ideal: 180)
+                }
+            }
+        }
+        .navigationTitle(roll.label)
+    }
+
+    private var suggestedCamera: String? {
+        let names = roll.clips.compactMap(\.cameraText)
+        return Dictionary(grouping: names, by: { $0 }).max { $0.value.count < $1.value.count }?.key
+    }
+}
+
+// MARK: - Sonido
+
+struct SoundDetailView: View {
+    @Binding var day: DayEntry
+
+    var body: some View {
+        List {
+            ForEach($day.sound) { $g in
+                Section {
+                    HStack {
+                        Text("Archivo").frame(width: 190, alignment: .leading)
+                        Text("Escena").frame(width: 80, alignment: .leading)
+                        Text("Toma").frame(width: 40, alignment: .leading)
+                        Text("TC inicio").frame(width: 85, alignment: .leading)
+                        Text("Duración").frame(width: 60, alignment: .trailing)
+                        Text("Pistas").frame(minWidth: 120, alignment: .leading)
+                        Spacer()
+                        Text("Nota").frame(width: 170, alignment: .leading)
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                    ForEach($g.files) { $f in
+                        HStack {
+                            HStack(spacing: 4) {
+                                if f.circled { Image(systemName: "circle.fill").foregroundStyle(.green).font(.system(size: 7)) }
+                                Text(f.fileName).lineLimit(1)
+                            }.frame(width: 190, alignment: .leading)
+                            Text(f.scene ?? "—").frame(width: 80, alignment: .leading)
+                            Text(f.take ?? "—").frame(width: 40, alignment: .leading)
+                            Text(f.timecode ?? "—").monospacedDigit().frame(width: 85, alignment: .leading)
+                            Text(Format.duration(f.duration)).monospacedDigit().frame(width: 60, alignment: .trailing)
+                            Text(f.trackNames.joined(separator: ", ")).lineLimit(1).foregroundStyle(.secondary).frame(minWidth: 120, alignment: .leading)
+                            Spacer()
+                            TextField("Nota…", text: $f.userNote).textFieldStyle(.plain).frame(width: 170)
+                        }
+                        .help(f.error ?? f.note ?? "")
+                    }
+                } header: {
+                    HStack {
+                        Text(g.label)
+                        Spacer()
+                        Text("\(g.files.count) archivos · \(Format.duration(g.totalDuration)) · \(Format.bytes(g.totalBytes))")
+                        VerificationDot(records: day.verifications(for: g.url))
+                    }
+                }
+            }
+        }
+        .navigationTitle("Sonido · \(day.label)")
+    }
+}
+
+struct Thumb: View {
+    let data: Data?
+    var body: some View {
+        if let data, let img = NSImage(data: data) {
+            Image(nsImage: img).resizable().aspectRatio(16/9, contentMode: .fill)
+                .frame(width: 72, height: 40).clipShape(RoundedRectangle(cornerRadius: 3))
+        } else {
+            RoundedRectangle(cornerRadius: 3).fill(.quaternary).frame(width: 72, height: 40)
+                .overlay(Image(systemName: "film").foregroundStyle(.secondary))
+        }
+    }
+}
+
+extension String {
+    func ifEmpty(_ fallback: String) -> String { isEmpty ? fallback : self }
+}
