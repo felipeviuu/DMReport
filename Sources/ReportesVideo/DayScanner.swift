@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 /// Reconoce la estructura de un día de rodaje: rollos de cámara, carpetas de
 /// sonido, camera reports PDF y reportes de copia de Bitmatch. Solo lee.
@@ -75,6 +76,7 @@ enum DayScanner {
             } else if ext == "pdf", !name.hasPrefix("BitMatch_Report"),
                       parent.standardizedFileURL.path == dayPath || parent.lastPathComponent.lowercased() == "reports" {
                 // Camera reports en la carpeta del día y documentos propios en Reports (p. ej. un reporte aclaratorio).
+                if isOwnReport(url) { continue }
                 s.pdfs.append(url)
             } else if parent.lastPathComponent.lowercased() == "reports" {
                 continue
@@ -117,6 +119,36 @@ enum DayScanner {
         let b = base.standardizedFileURL.path
         let p = url.standardizedFileURL.path
         return p.hasPrefix(b + "/") ? String(p.dropFirst(b.count + 1)) : url.lastPathComponent
+    }
+
+    // MARK: PDFs
+
+    /// PDF exportado por esta app (nunca se anexa a un reporte).
+    static func isOwnReport(_ url: URL) -> Bool {
+        guard let doc = CGPDFDocument(url as CFURL) else { return false }
+        if let info = doc.info {
+            var ref: CGPDFStringRef?
+            if CGPDFDictionaryGetString(info, "Creator", &ref), let r = ref,
+               let creator = CGPDFStringCopyTextString(r) as String?, creator == PDFExporter.ownCreator { return true }
+        }
+        // Reportes exportados antes de tener la marca: buscar el pie "Generado el … con …".
+        guard let pdf = PDFDocument(url: url) else { return false }
+        for i in 0..<min(pdf.pageCount, 80) {
+            if let t = pdf.page(at: i)?.string, t.contains("con Reportes Video") || t.contains("con DMReport"), t.contains("Generado el") { return true }
+        }
+        return false
+    }
+
+    /// Fecha escrita en el nombre de un archivo (2026-11-21, 20261121, 21-11-2026).
+    static func dateInName(_ name: String) -> Date? {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX")
+        for (pattern, format) in [(#"(19|20)\d{2}-\d{2}-\d{2}"#, "yyyy-MM-dd"), (#"(19|20)\d{6}"#, "yyyyMMdd"), (#"\d{2}-\d{2}-(19|20)\d{2}"#, "dd-MM-yyyy")] {
+            if let r = name.range(of: pattern, options: .regularExpression) {
+                f.dateFormat = format
+                if let d = f.date(from: String(name[r])) { return d }
+            }
+        }
+        return nil
     }
 
     // MARK: Reportes de Bitmatch
@@ -230,6 +262,8 @@ enum DayScanner {
         clip.look = v("look_name") ?? clip.look
         clip.scene = v("scene") ?? clip.scene
         clip.take = v("take") ?? clip.take
+        clip.gamma = v("gamma") ?? clip.gamma
+        if clip.scene != nil, clip.sceneSource == nil { clip.sceneSource = "ALE" }
     }
 
     static func seconds(fromTimecode tc: String, fps: Double) -> Double? {

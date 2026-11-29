@@ -219,6 +219,8 @@ struct MainToolbar: ToolbarContent {
                     Button("Analizar días nuevos") { model.analyze(all: false) }.disabled(model.pendingCount == 0)
                     if let d = selectedDay { Button("Volver a analizar el día seleccionado") { model.analyze(dayIDs: [d]) } }
                     Button("Volver a analizar todo") { model.analyze(all: true) }
+                    Divider()
+                    Button("Volver a asignar escena/toma (sin analizar)") { model.assignScenes() }
                 } label: {
                     Label("Analizar", systemImage: "wand.and.stars")
                 } primaryAction: {
@@ -297,6 +299,31 @@ struct ProjectForm: View {
             Section("Notas generales") {
                 TextEditor(text: $model.project.notes).frame(minHeight: 80).font(.body)
             }
+            Section {
+                Picker("LUT", selection: $model.lut.mode) {
+                    Text("Sin LUT").tag(LUTSettings.Mode.none)
+                    Text("Automático: LogC3 / S-Log3 → Rec.709").tag(LUTSettings.Mode.automatic)
+                    Text("Archivo .cube").tag(LUTSettings.Mode.file)
+                }
+                if model.lut.mode == .file {
+                    LabeledContent("Archivo") {
+                        HStack {
+                            Text(model.lut.fileName ?? "Ninguno").foregroundStyle(model.lut.fileName == nil ? .secondary : .primary)
+                            if let e = ThumbGrader.shared.fileError { Text(e).foregroundStyle(.orange) }
+                            Button("Elegir…") { model.chooseLUTFile() }
+                        }
+                    }
+                    Picker("Aplicar a", selection: $model.lut.scope) {
+                        Text("Solo clips en Log").tag(LUTSettings.Scope.logOnly)
+                        Text("Todos los clips").tag(LUTSettings.Scope.all)
+                    }
+                }
+            } header: {
+                Text("LUT para las miniaturas")
+            } footer: {
+                Text("Se aplica al ver y al exportar el reporte; no hace falta volver a analizar. Los clips en Log se reconocen por el ALE (p. ej. LOG-C). La conversión automática es aproximada; para ver el look de la serie, usa su LUT .cube.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Opciones de análisis") {
                 Picker("Miniaturas por clip", selection: $model.thumbnailsPerClip) {
                     Text("Ninguna").tag(0)
@@ -360,7 +387,12 @@ struct DayDetailView: View {
                 ForEach(day.attachedPDFs, id: \.self) { url in
                     HStack {
                         Image(systemName: "doc.richtext").foregroundStyle(.red)
-                        Text(url.lastPathComponent)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(url.lastPathComponent)
+                            if let warn = day.dateMismatch(for: url) {
+                                Label(warn, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                            }
+                        }
                         if !FileManager.default.fileExists(atPath: url.path) { Text("(no encontrado)").foregroundStyle(.orange) }
                         Spacer()
                         Button("Abrir") { NSWorkspace.shared.open(url) }.buttonStyle(.link)
@@ -368,7 +400,12 @@ struct DayDetailView: View {
                             .buttonStyle(.borderless).help("No anexar este PDF")
                     }
                 }
-                Button("Agregar PDF…") { model.addPDF(to: day.id) }
+                HStack {
+                    Button("Agregar PDF…") { model.addPDF(to: day.id) }
+                    Button("Volver a asignar escena/toma") { model.assignScenes(dayIDs: [day.id]) }
+                        .disabled(!day.analyzed)
+                        .help("Usa el timecode del sonido y los camera reports de ZoeLog anexados")
+                }
             } header: {
                 Text("Camera reports anexados (van al final del día en el PDF)")
             }
@@ -447,6 +484,7 @@ struct DayDetailView: View {
 struct RollDetailView: View {
     @Binding var roll: FolderEntry
     let verifications: [VerificationRecord]
+    @Environment(AppModel.self) private var model
     @State private var selectedClip: ClipInfo.ID?
 
     var body: some View {
@@ -484,7 +522,7 @@ struct RollDetailView: View {
                 ContentUnavailableView("No hay clips", systemImage: "film", description: Text("No se encontraron archivos de video en este rollo."))
             } else {
                 Table($roll.clips, selection: $selectedClip) {
-                    TableColumn("") { $c in Thumb(data: c.thumbnails.first) }.width(80)
+                    TableColumn("") { $c in Thumb(data: c.thumbnails.first, gamma: c.gamma, lut: model.lut) }.width(80)
                     TableColumn("Archivo") { $c in
                         VStack(alignment: .leading) {
                             Text(c.fileName)
@@ -493,8 +531,10 @@ struct RollDetailView: View {
                     }.width(min: 140, ideal: 210)
                     TableColumn("Duración") { $c in Text(Format.duration(c.duration)).monospacedDigit() }.width(60)
                     TableColumn("TC inicio") { $c in Text(c.timecode ?? "—").monospacedDigit() }.width(85)
-                    TableColumn("Resolución") { $c in Text(c.resolutionText ?? "—") }.width(85)
-                    TableColumn("FPS") { $c in Text(Format.fps(c.frameRate)) }.width(45)
+                    TableColumn("Esc. / Toma") { $c in SceneTakeCell(clip: $c) }.width(min: 110, ideal: 130)
+                    TableColumn("Formato") { $c in
+                        Text([c.resolutionText, c.frameRate.map { Format.fps($0) + " fps" }].compactMap { $0 }.joined(separator: " · ").ifEmpty("—"))
+                    }.width(min: 90, ideal: 130)
                     TableColumn("Códec") { $c in Text(c.codec ?? "—") }.width(min: 70, ideal: 120)
                     TableColumn("ISO · WB") { $c in Text([c.iso, c.whiteBalance].compactMap { $0 }.joined(separator: " · ").ifEmpty("—")) }.width(min: 70, ideal: 95)
                     TableColumn("Cámara") { $c in Text(c.cameraText ?? "—") }.width(min: 70, ideal: 110)
@@ -526,7 +566,7 @@ struct SoundDetailView: View {
                         Text("Toma").frame(width: 40, alignment: .leading)
                         Text("TC inicio").frame(width: 85, alignment: .leading)
                         Text("Duración").frame(width: 60, alignment: .trailing)
-                        Text("Pistas").frame(minWidth: 120, alignment: .leading)
+                        Text("Cámara · Pistas").frame(minWidth: 120, alignment: .leading)
                         Spacer()
                         Text("Nota").frame(width: 170, alignment: .leading)
                     }
@@ -541,7 +581,10 @@ struct SoundDetailView: View {
                             Text(f.take ?? "—").frame(width: 40, alignment: .leading)
                             Text(f.timecode ?? "—").monospacedDigit().frame(width: 85, alignment: .leading)
                             Text(Format.duration(f.duration)).monospacedDigit().frame(width: 60, alignment: .trailing)
-                            Text(f.trackNames.joined(separator: ", ")).lineLimit(1).foregroundStyle(.secondary).frame(minWidth: 120, alignment: .leading)
+                            Text(((f.cameraClips ?? []).isEmpty ? "" : "🎥 " + (f.cameraClips ?? []).map { ($0 as NSString).deletingPathExtension }.joined(separator: ", ") + " · ")
+                                 + f.trackNames.joined(separator: ", "))
+                                .lineLimit(1).foregroundStyle(.secondary).frame(minWidth: 120, alignment: .leading)
+                                .help(((f.cameraClips ?? []).isEmpty ? "Sin clip de cámara por timecode" : "Clips de cámara: " + (f.cameraClips ?? []).joined(separator: ", ")) + "\nPistas: " + f.trackNames.joined(separator: ", "))
                             Spacer()
                             TextField("Nota…", text: $f.userNote).textFieldStyle(.plain).frame(width: 170)
                         }
@@ -563,8 +606,10 @@ struct SoundDetailView: View {
 
 struct Thumb: View {
     let data: Data?
+    var gamma: String? = nil
+    var lut = LUTSettings()   // forma parte de la vista: al cambiar el LUT se vuelve a dibujar
     var body: some View {
-        if let data, let img = NSImage(data: data) {
+        if let data, let img = NSImage(data: lut.isActive ? ThumbGrader.shared.graded(data, gamma: gamma) : data) {
             Image(nsImage: img).resizable().aspectRatio(16/9, contentMode: .fill)
                 .frame(width: 72, height: 40).clipShape(RoundedRectangle(cornerRadius: 3))
         } else {
@@ -650,5 +695,35 @@ struct SourceHeader: View {
     private func reveal(_ s: AppModel.SourceLocation) {
         guard s.connected else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: s.path)])
+    }
+}
+
+
+/// Escena y toma editables; al editarlas quedan marcadas como "manual" y no se sobrescriben.
+struct SceneTakeCell: View {
+    @Binding var clip: ClipInfo
+
+    var body: some View {
+        HStack(spacing: 4) {
+            TextField("Esc.", text: field(\.scene)).frame(width: 62)
+            TextField("T", text: field(\.take)).frame(width: 30)
+            if clip.sceneUncertain == true {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    .help("Asignada por orden de ZoeLog y el número de tomas no coincide con el de clips: revísala")
+            } else if let src = clip.sceneSource {
+                Image(systemName: src == "sonido" ? "waveform" : src == "ZoeLog" ? "doc.text" : src == "manual" ? "pencil" : "tag")
+                    .foregroundStyle(.secondary).font(.caption)
+                    .help(src == "sonido" ? "Por timecode del sonido (\(clip.soundFile ?? ""))" : src == "ZoeLog" ? "Por orden del camera report de ZoeLog" : src == "manual" ? "Escrita a mano" : "Del ALE")
+            }
+        }
+        .textFieldStyle(.plain)
+    }
+
+    private func field(_ kp: WritableKeyPath<ClipInfo, String?>) -> Binding<String> {
+        Binding(get: { clip[keyPath: kp] ?? "" }, set: { v in
+            clip[keyPath: kp] = v.isEmpty ? nil : v
+            clip.sceneSource = "manual"
+            clip.sceneUncertain = nil
+        })
     }
 }

@@ -16,6 +16,11 @@ Lee lo que ya existe en tus discos (clips, ALE, WAV de sonido, reportes de copia
   - **ALE (ARRI y otros).** Si el rollo tiene un `.ale`, se usan sus datos: TC, ISO, balance de blancos, shutter, lente, look y escena/toma.
   - **XML de Sony y Canon.** Se usan para identificar la cámara.
   - **MXF, MKV y AVI.** Se leen con ffmpeg/ffprobe; esto incluye el ProRes 4444 de ARRI.
+- **Escena y toma.** Se asignan solas a cada clip:
+  - **Por timecode con el sonido.** Si cámara y sonido están sincronizados, cada clip toma la escena y la toma del WAV que se solapa con él.
+  - **Por orden del camera report de ZoeLog.** Los clips sin sonido (broll, MOS) se emparejan alineando la lista de clips con la de tomas. De ZoeLog también salen el lente, los filtros y el stop.
+  - **A mano.** Puedes corregirlas en la tabla del rollo; lo escrito a mano no se sobrescribe. Si un clip se asignó por orden y no coincide el número de tomas, aparece marcado para revisar.
+- **LUT para las miniaturas.** En los datos del reporte puedes elegir un LUT `.cube` (por ejemplo, el de la serie) o una conversión automática de LogC3 y S-Log3 a Rec.709, para todos los clips o solo para los que están en Log. Se aplica al ver y al exportar, sin volver a analizar.
 - **Sonido.** Lee los metadatos BWF/iXML de los WAV (Sound Devices, Zoom, Zaxcom…): escena, toma, tape, circled, timecode, nombres de pista y notas del grabador.
 - **Verificación de copias.** Lee los reportes `BitMatch_Report_*.json` y muestra, para cada rollo y cada disco de destino, si la copia quedó verificada. El DIT puede escribir una confirmación manual en un rollo, por ejemplo una re-verificación contra el MHL.
 - **PDFs anexados.** Los PDF de la carpeta del día (por ejemplo el camera report de ZoeLog) y los PDF propios de las carpetas `Reports` (por ejemplo una nota aclaratoria) se agregan al final de ese día en el PDF.
@@ -71,9 +76,9 @@ open dist/DMReport.app
 
 ## Limitaciones conocidas
 
-- La escena y la toma de los camera reports de ZoeLog todavía no se asignan a cada clip. El PDF se anexa tal cual.
+- La escena y la toma por sonido necesitan que el timecode de cámara y el de sonido estén sincronizados. Si una cámara no lo está, solo se puede usar el orden de ZoeLog o escribirlas a mano.
 - BRAW y R3D aparecen en la lista, pero sin miniaturas ni datos técnicos.
-- Las miniaturas de material en Log (LogC, S-Log…) se ven planas porque no se aplica LUT.
+- La conversión automática a Rec.709 es aproximada y solo reconoce LogC3 y S-Log3; para otras curvas, o para ver el look exacto, usa un LUT `.cube`.
 
 ## Licencia
 

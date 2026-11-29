@@ -83,6 +83,13 @@ struct DayEntry: Identifiable, Codable, Equatable {
 
     var displayDate: String? { date.map { Format.dateOnly.string(from: $0) } }
 
+    /// Aviso si la fecha en el nombre de un PDF anexado no coincide con la del día.
+    func dateMismatch(for pdf: URL) -> String? {
+        guard let day = date, let d = DayScanner.dateInName(pdf.lastPathComponent),
+              !Calendar.current.isDate(d, inSameDayAs: day) else { return nil }
+        return "La fecha del archivo (\(Format.shortDate.string(from: d))) no coincide con la del día (\(Format.shortDate.string(from: day)))"
+    }
+
     /// Carpetas (rollos y sonido) con copia verificada o confirmada por el DIT, sobre las que tienen algún dato de copia.
     var copyStatus: (ok: Int, total: Int) {
         var ok = 0, total = 0
@@ -173,6 +180,15 @@ struct ClipInfo: Identifiable, Codable, Equatable {
     var look: String?
     var scene: String?
     var take: String?
+    var gamma: String?            // curva de la cámara (p. ej. LOG-C)
+    var filters: String?          // de ZoeLog
+    var stop: String?             // de ZoeLog
+    /// De dónde salió la escena/toma: "sonido", "ZoeLog", "ALE" o "manual".
+    var sceneSource: String?
+    /// La escena/toma se asignó por orden y no coincide el número de tomas: revisar.
+    var sceneUncertain: Bool?
+    /// Archivo de sonido que se solapa con el clip (por timecode).
+    var soundFile: String?
     var thumbnails: [Data] = []   // JPEG
     var userNote: String = ""
     var error: String?
@@ -211,6 +227,12 @@ struct ClipInfo: Identifiable, Codable, Equatable {
         look = try c.decodeIfPresent(String.self, forKey: .look)
         scene = try c.decodeIfPresent(String.self, forKey: .scene)
         take = try c.decodeIfPresent(String.self, forKey: .take)
+        gamma = try c.decodeIfPresent(String.self, forKey: .gamma)
+        filters = try c.decodeIfPresent(String.self, forKey: .filters)
+        stop = try c.decodeIfPresent(String.self, forKey: .stop)
+        sceneSource = try c.decodeIfPresent(String.self, forKey: .sceneSource)
+        sceneUncertain = try c.decodeIfPresent(Bool.self, forKey: .sceneUncertain)
+        soundFile = try c.decodeIfPresent(String.self, forKey: .soundFile)
         thumbnails = try c.decodeIfPresent([Data].self, forKey: .thumbnails) ?? []
         userNote = try c.decodeIfPresent(String.self, forKey: .userNote) ?? ""
         error = try c.decodeIfPresent(String.self, forKey: .error)
@@ -266,6 +288,8 @@ struct SoundClip: Identifiable, Codable, Equatable {
     var recordDate: String?
     var userNote: String = ""
     var error: String?
+    /// Clips de cámara que se solapan con este archivo (por timecode).
+    var cameraClips: [String]?
 }
 
 /// Resumen de un reporte de copia de Bitmatch (BitMatch_Report_*.json).
@@ -347,6 +371,17 @@ struct VerificationRecord: Identifiable, Codable, Equatable {
     var shortNote: String? {
         guard let n = notes?.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces), !n.isEmpty else { return nil }
         return n.count > 70 ? String(n.prefix(67)) + "…" : n
+    }
+}
+
+enum Timecode {
+    /// "09:33:07:22" → segundos desde medianoche.
+    static func seconds(_ tc: String?, fps: Double?) -> Double? {
+        guard let tc else { return nil }
+        let p = tc.split(whereSeparator: { $0 == ":" || $0 == ";" || $0 == "." }).compactMap { Double($0) }
+        guard p.count == 4 else { return nil }
+        let f = max(1, (fps ?? 24).rounded())
+        return p[0] * 3600 + p[1] * 60 + p[2] + p[3] / f
     }
 }
 

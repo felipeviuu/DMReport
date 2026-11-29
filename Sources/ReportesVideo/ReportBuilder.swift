@@ -83,6 +83,7 @@ enum ReportBuilder {
         // Cámaras usadas en el rodaje
         let cameras = Dictionary(grouping: days.flatMap(\.rolls).flatMap(\.clips).compactMap(\.cameraText), by: { $0 }).mapValues(\.count)
         if !cameras.isEmpty {
+            if ThumbGrader.shared.settings.isActive { h += "<p class=\"muted small\">Miniaturas: \(esc(ThumbGrader.shared.settings.description)).</p>" }
             h += "<p class=\"muted small\">Cámaras: " + cameras.sorted { $0.value > $1.value }.map { "\(esc($0.key)) (\($0.value) clips)" }.joined(separator: " · ") + "</p>"
         }
         return h + "</header>"
@@ -214,10 +215,17 @@ enum ReportBuilder {
             if c.thumbnails.isEmpty {
                 h += "<div class=\"nothumb\">Sin vista previa</div>"
             } else {
-                for t in c.thumbnails.prefix(3) { h += "<img src=\"data:image/jpeg;base64,\(t.base64EncodedString())\" alt=\"\">" }
+                for t in c.thumbnails.prefix(3) {
+                    let img = ThumbGrader.shared.graded(t, gamma: c.gamma)
+                    h += "<img src=\"data:image/jpeg;base64,\(img.base64EncodedString())\" alt=\"\">"
+                }
             }
             h += "</div><div class=\"info\"><h4>\(esc(c.fileName))"
-            if let s = c.scene { h += " <span class=\"tag\">Esc. \(esc(s))\(c.take.map { " / T\(esc($0))" } ?? "")</span>" }
+            if let s = c.scene {
+                let warn = c.sceneUncertain == true ? " ⚠︎" : ""
+                h += " <span class=\"tag\(c.sceneUncertain == true ? " tagwarn" : "")\" title=\"\(esc(c.sceneSource ?? ""))\">Esc. \(esc(s))\(c.take.map { " / T\(esc($0))" } ?? "")\(warn)</span>"
+                if let src = c.sceneSource { h += " <span class=\"src\">\(esc(src == "sonido" ? "por sonido" : src == "ZoeLog" ? "por ZoeLog" : src))</span>" }
+            }
             h += "</h4>"
             if c.relativePath != c.fileName { h += "<p class=\"path\">\(esc(c.relativePath))</p>" }
             h += "<dl class=\"specs\">"
@@ -233,7 +241,10 @@ enum ReportBuilder {
                 ("WB", c.whiteBalance),
                 ("Shutter", c.shutter),
                 ("Lente", c.lens),
+                ("Filtros", c.filters),
+                ("Stop", c.stop),
                 ("Look", c.look),
+                ("Sonido", c.soundFile),
                 ("Audio", c.audioChannels.map { ch in "\(ch) ch" + (c.audioSampleRate.map { String(format: " · %.0f kHz", $0 / 1000) } ?? "") }),
                 ("Bitrate", c.bitrate.map { Format.bitrate($0) }),
                 ("Grabado", c.timecode == nil ? (c.creationDate ?? c.fileDate).map { Format.dateTime.string(from: $0) } : nil),
@@ -255,11 +266,11 @@ enum ReportBuilder {
         for (k, v) in [("Proyecto", projects), ("Tape", tapes)] where !v.isEmpty { h += "<div><dt>\(k)</dt><dd>\(esc(v))</dd></div>" }
         h += "<div><dt>Archivos</dt><dd>\(g.files.count) · \(Format.duration(g.totalDuration)) · \(Format.bytes(g.totalBytes))</dd></div>"
         h += "<div><dt>Copia</dt><dd>\(badge(verifs))</dd></div></dl></div>"
-        h += "<table class=\"sound\"><thead><tr><th>Archivo</th><th>Escena</th><th>Toma</th><th></th><th>TC inicio</th><th class=\"r\">Duración</th><th>Formato</th><th>Pistas</th><th>Nota</th></tr></thead><tbody>"
+        h += "<table class=\"sound\"><thead><tr><th>Archivo</th><th>Escena</th><th>Toma</th><th></th><th>TC inicio</th><th class=\"r\">Duración</th><th>Formato</th><th>Pistas</th><th>Cámara</th><th>Nota</th></tr></thead><tbody>"
         for f in g.files {
             let fmt = [f.sampleRate.map { "\($0 / 1000)k" }, f.bitDepth.map { "\($0)b" }, f.channels.map { "\($0)ch" }].compactMap { $0 }.joined(separator: "/")
             let note = [f.note, f.userNote.isEmpty ? nil : f.userNote, f.error].compactMap { $0 }.joined(separator: " — ")
-            h += "<tr><td><b>\(esc(f.fileName))</b></td><td>\(esc(f.scene ?? ""))</td><td>\(esc(f.take ?? ""))</td><td>\(f.circled ? "<span class=\"ok\">●</span>" : "")</td><td class=\"mono\">\(esc(f.timecode ?? "—"))</td><td class=\"r\">\(Format.duration(f.duration))</td><td class=\"mono\">\(esc(fmt))</td><td class=\"small\">\(esc(f.trackNames.joined(separator: ", ")))</td><td class=\"small\">\(esc(note))</td></tr>"
+            h += "<tr><td><b>\(esc(f.fileName))</b></td><td>\(esc(f.scene ?? ""))</td><td>\(esc(f.take ?? ""))</td><td>\(f.circled ? "<span class=\"ok\">●</span>" : "")</td><td class=\"mono\">\(esc(f.timecode ?? "—"))</td><td class=\"r\">\(Format.duration(f.duration))</td><td class=\"mono\">\(esc(fmt))</td><td class=\"small\">\(esc(f.trackNames.joined(separator: ", ")))</td><td class=\"small\">\(esc((f.cameraClips ?? []).map { ($0 as NSString).deletingPathExtension }.joined(separator: ", ")))</td><td class=\"small\">\(esc(note))</td></tr>"
         }
         return h + "</tbody></table>"
     }
@@ -269,7 +280,7 @@ enum ReportBuilder {
     static func clipsCSV(days: [DayEntry]) -> String {
         let header = ["Día", "Fecha", "Rollo", "Cámara (rollo)", "Archivo", "Ruta relativa", "Duración (s)", "Duración",
                       "TC inicio", "TC fin", "Ancho", "Alto", "FPS", "Códec", "Cámara", "ISO", "WB", "Shutter", "Lente", "Look",
-                      "Escena", "Toma", "Bitrate (Mb/s)", "Canales audio", "Fecha grabación", "Tamaño (bytes)", "Copia", "Nota", "Error"]
+                      "Escena", "Toma", "Origen escena", "Filtros", "Stop", "Sonido", "Bitrate (Mb/s)", "Canales audio", "Fecha grabación", "Tamaño (bytes)", "Copia", "Nota", "Error"]
         let iso = ISO8601DateFormatter()
         var lines = [header.map(field).joined(separator: ",")]
         for d in days {
@@ -286,6 +297,7 @@ enum ReportBuilder {
                     row.append(c.frameRate.map { Format.fps($0) } ?? "")
                     row += [c.codec ?? "", c.cameraText ?? "", c.iso ?? "", c.whiteBalance ?? ""]
                     row += [c.shutter ?? "", c.lens ?? "", c.look ?? "", c.scene ?? "", c.take ?? ""]
+                    row += [(c.sceneSource ?? "") + (c.sceneUncertain == true ? " (revisar)" : ""), c.filters ?? "", c.stop ?? "", c.soundFile ?? ""]
                     row.append(c.bitrate.map { String(format: "%.2f", $0 / 1_000_000) } ?? "")
                     row.append(c.audioChannels.map(String.init) ?? "")
                     row.append((c.creationDate ?? c.fileDate).map { iso.string(from: $0) } ?? "")
@@ -299,7 +311,7 @@ enum ReportBuilder {
 
     static func soundCSV(days: [DayEntry]) -> String {
         let header = ["Día", "Fecha", "Carpeta", "Archivo", "Escena", "Toma", "Circled", "Tape", "Proyecto", "TC inicio", "FPS",
-                      "Duración (s)", "Sample rate", "Bits", "Canales", "Pistas", "Nota grabador", "Nota", "Fecha grabación", "Tamaño (bytes)"]
+                      "Duración (s)", "Sample rate", "Bits", "Canales", "Pistas", "Clips de cámara", "Nota grabador", "Nota", "Fecha grabación", "Tamaño (bytes)"]
         var lines = [header.map(field).joined(separator: ",")]
         for d in days {
             for g in d.sound {
@@ -310,7 +322,7 @@ enum ReportBuilder {
                     row.append(f.sampleRate.map(String.init) ?? "")
                     row.append(f.bitDepth.map(String.init) ?? "")
                     row.append(f.channels.map(String.init) ?? "")
-                    row += [f.trackNames.joined(separator: " | "), f.note ?? "", f.userNote, f.recordDate ?? "", String(f.fileSize)]
+                    row += [f.trackNames.joined(separator: " | "), (f.cameraClips ?? []).joined(separator: " | "), f.note ?? "", f.userNote, f.recordDate ?? "", String(f.fileSize)]
                     lines.append(row.map(field).joined(separator: ","))
                 }
             }
@@ -349,7 +361,9 @@ enum ReportBuilder {
     .path{color:var(--muted);font-size:10.5px;margin:0 0 8px;word-break:break-all}
     .small{font-size:11px}.muted{color:var(--muted)}.mono{font-family:ui-monospace,Menlo,monospace;font-size:11px}
     .ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}.warn{color:var(--warn);font-weight:600}
+    .src{font-size:9.5px;color:var(--muted);font-weight:400}
     .tag{font-size:10px;font-weight:600;background:var(--soft);border-radius:4px;padding:1px 6px;margin-left:6px;color:var(--accent)}
+    .tag.tagwarn{color:var(--warn);background:#fff4e6}
     .stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:14px 0}
     .stats div{background:var(--soft);border-radius:8px;padding:10px}
     .stats b{display:block;font-size:19px;font-variant-numeric:tabular-nums;white-space:nowrap}

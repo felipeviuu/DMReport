@@ -15,11 +15,13 @@ struct ProjectFile: Codable {
     var project: ProjectInfo
     var days: [DayEntry]
     var thumbnailsPerClip: Int
+    var lut: LUTSettings
 
-    init(project: ProjectInfo, days: [DayEntry], thumbnailsPerClip: Int) {
+    init(project: ProjectInfo, days: [DayEntry], thumbnailsPerClip: Int, lut: LUTSettings) {
         self.project = project
         self.days = days
         self.thumbnailsPerClip = thumbnailsPerClip
+        self.lut = lut
     }
 
     init(from d: Decoder) throws {
@@ -27,6 +29,7 @@ struct ProjectFile: Codable {
         project = try c.decodeIfPresent(ProjectInfo.self, forKey: .project) ?? ProjectInfo()
         days = (try? c.decodeIfPresent([DayEntry].self, forKey: .days)) ?? []
         thumbnailsPerClip = try c.decodeIfPresent(Int.self, forKey: .thumbnailsPerClip) ?? 3
+        lut = (try? c.decodeIfPresent(LUTSettings.self, forKey: .lut)) ?? LUTSettings()
     }
 }
 
@@ -37,6 +40,10 @@ final class AppModel {
     var days: [DayEntry] = []
     var selection: SidebarItem? = .project
     var thumbnailsPerClip = 3
+    /// LUT del proyecto para las miniaturas (se aplica al mostrar y exportar).
+    var lut = LUTSettings() {
+        didSet { ThumbGrader.shared.settings = lut }
+    }
 
     var isAnalyzing = false
     var isExporting = false
@@ -152,7 +159,7 @@ final class AppModel {
     }
 
     private var currentFile: ProjectFile {
-        ProjectFile(project: project, days: days, thumbnailsPerClip: thumbnailsPerClip)
+        ProjectFile(project: project, days: days, thumbnailsPerClip: thumbnailsPerClip, lut: lut)
     }
 
     func scheduleAutosave() {
@@ -193,6 +200,8 @@ final class AppModel {
         project = file.project
         days = file.days
         thumbnailsPerClip = file.thumbnailsPerClip
+        lut = file.lut
+        ThumbGrader.shared.settings = lut
     }
 
     // MARK: Días
@@ -251,12 +260,14 @@ final class AppModel {
             days[i].attachedPDFs.append(u)
             days[i].dismissedPDFs.removeAll { $0 == u.path }
         }
+        if days[i].analyzed { SceneMatcher.apply(to: &days[i]) }
     }
 
     func removePDF(_ url: URL, from dayID: UUID) {
         guard let i = dayIndex(dayID) else { return }
         days[i].attachedPDFs.removeAll { $0 == url }
         if !days[i].dismissedPDFs.contains(url.path) { days[i].dismissedPDFs.append(url.path) }
+        if days[i].analyzed { SceneMatcher.apply(to: &days[i]) }
     }
 
     // MARK: Análisis
@@ -373,6 +384,8 @@ final class AppModel {
                 for p in structure.pdfs where !pdfs.contains(p) && !days[i].dismissedPDFs.contains(p.path) { pdfs.append(p) }
                 days[i].attachedPDFs = pdfs
                 days[i].analyzed = true
+                progressFile = "Asignando escena y toma…"
+                SceneMatcher.apply(to: &days[i])
             }
             let cancelled = Task.isCancelled
             isAnalyzing = false
@@ -383,6 +396,30 @@ final class AppModel {
     }
 
     func cancelAnalysis() { analysisTask?.cancel() }
+
+    /// Vuelve a asignar escena/toma (sonido + ZoeLog) sin volver a analizar los clips.
+    func assignScenes(dayIDs: [UUID]? = nil) {
+        var bySound = 0, byZoe = 0, uncertain = 0
+        for i in days.indices where days[i].analyzed && (dayIDs?.contains(days[i].id) ?? true) {
+            let r = SceneMatcher.apply(to: &days[i])
+            bySound += r.bySound; byZoe += r.byZoeLog; uncertain += r.uncertain
+        }
+        statusMessage = "Escena/toma: \(bySound) por sonido, \(byZoe) por ZoeLog" + (uncertain > 0 ? " (\(uncertain) por revisar)" : "")
+    }
+
+    func chooseLUTFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
+        panel.allowsOtherFileTypes = true
+        panel.message = "Elige el LUT (.cube) que se aplica a las miniaturas"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard ThumbGrader.parseCube(url) != nil else {
+            errorMessage = "\(url.lastPathComponent) no es un LUT 3D .cube válido."
+            return
+        }
+        lut.filePath = url.path
+        lut.mode = .file
+    }
 
     // MARK: Exportar
 

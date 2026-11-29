@@ -17,11 +17,16 @@ final class PDFExporter: NSObject, WKNavigationDelegate {
 
     private var loaded: CheckedContinuation<Void, Error>?
 
+    /// Marca que llevan los PDF de DMReport, para no anexarlos nunca a un reporte.
+    nonisolated static let ownCreator = "DMReport"
+
     static func export(parts: [PDFPart], to url: URL) async throws {
         let out = NSMutableData()
         var media = CGRect(origin: .zero, size: pageSize)
         guard let consumer = CGDataConsumer(data: out),
-              let ctx = CGContext(consumer: consumer, mediaBox: &media, nil) else { throw err("No se pudo crear el PDF.") }
+              let ctx = CGContext(consumer: consumer, mediaBox: &media,
+                                  [kCGPDFContextCreator: ownCreator, kCGPDFContextTitle: "Reporte"] as CFDictionary)
+        else { throw err("No se pudo crear el PDF.") }
         for part in parts {
             switch part {
             case .html(let html): try await PDFExporter().draw(html: html, into: ctx)
