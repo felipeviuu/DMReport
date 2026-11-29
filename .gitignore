@@ -15,3 +15,6 @@ dist/
 *.reportevideo
 *.pdf
 *.csv
+
+# Notas privadas del proyecto (nunca se suben)
+NOTAS-PRIVADAS.md

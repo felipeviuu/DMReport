@@ -22,6 +22,16 @@ Lee lo que ya existe en tus discos (clips, ALE, WAV de sonido, reportes de copia
 - **Notas.** Puedes agregar datos del reporte (producción, cliente, empresa, operador), notas por día, por rollo y por clip, y la cámara, el rollo y el lugar.
 - **Guardado automático.** Todo lo que escribes se guarda solo y vuelve al abrir la app. También puedes guardar y abrir proyectos (`.reportevideo`).
 
+## Cómo se usa
+
+1. **Agrega el disco del rodaje** con el botón **+** o arrastrándolo a la barra lateral. Si tiene carpetas de días (`D01_…`, `D02_…`), se agrega un día por carpeta. También puedes agregar días sueltos o cualquier carpeta con clips.
+2. **Completa los datos del reporte**: título, producción, cliente, empresa y operador.
+3. Pulsa **Analizar**. La app lee los clips, el sonido, los reportes de copia y los PDF de cada día.
+4. **Revisa cada día y cada rollo.** Puedes agregar notas, la cámara, el rollo y el lugar, una nota por clip, quitar o agregar PDFs anexados y escribir una confirmación manual de la copia.
+5. Usa **Exportar** para guardar el reporte.
+
+Arriba de la barra lateral se ven el reporte en el que estás trabajando y el disco o carpeta de origen, con su ruta y si está conectado. Los días se agrupan por disco. Si un disco no está conectado, sus días quedan marcados y no se pueden volver a analizar hasta conectarlo; lo ya analizado se puede seguir viendo y exportando.
+
 ## Exportar
 
 **Exportar → Exportar todo** guarda en la carpeta que elijas:
@@ -48,7 +58,7 @@ Los PDF son A4 y nunca parten un clip ni una fila entre dos páginas.
 
   Sin ffmpeg, la app funciona con MOV, MP4 y M4V.
 
-## Compilar
+## Instalar
 
 ```bash
 git clone https://github.com/felipeviuu/DMReport.git
@@ -57,44 +67,7 @@ cd DMReport
 open dist/DMReport.app
 ```
 
-`build-app.sh` compila en modo release y crea `dist/DMReport.app` (con su ícono) y `dist/DMReport.zip` para compartir.
-
-## Firma y notarización
-
-El script firma con el mejor certificado que encuentre en el llavero:
-
-| Certificado | Resultado |
-|---|---|
-| **Developer ID Application** | Firma para distribuir. Si existe el perfil de notarización, la app también se notariza y se puede abrir en cualquier Mac sin advertencias |
-| **Apple Development** | Funciona en tus Macs, pero en otros Macs macOS la bloquea |
-| Ninguno | Firma ad hoc; en otros Macs hay que abrirla con clic derecho → Abrir |
-
-Para distribuirla firmada y notarizada (requiere el Apple Developer Program):
-
-1. En Xcode → Settings → Accounts → tu equipo → **Manage Certificates…** → **+** → **Developer ID Application**.
-2. Crea una contraseña de app en [account.apple.com](https://account.apple.com) (Inicio de sesión y seguridad → Contraseñas de apps) y guárdala una vez en el llavero:
-
-   ```bash
-   xcrun notarytool store-credentials DMReport --apple-id <tu Apple ID> --team-id <TEAMID>
-   ```
-
-3. Vuelve a correr `./build-app.sh`: firma con Developer ID, notariza y engrapa el ticket (`stapler`).
-
-El logo se genera con código (`Scripts/make-icon.swift`); para cambiarlo, edita el script y corre `swift Scripts/make-icon.swift Assets`.
-
-## Estructura del código
-
-| Archivo | Qué hace |
-|---|---|
-| `Views.swift` | Interfaz SwiftUI: barra lateral de días/rollos/sonido, formularios y tablas |
-| `AppModel.swift` | Estado de la app, análisis, exportación y guardado automático |
-| `Models.swift` | Datos: proyecto, día, rollo, clip, sonido y verificación |
-| `DayScanner.swift` | Detecta días, rollos, sonido, PDFs y reportes de Bitmatch; lee ALE |
-| `ClipAnalyzer.swift` | Metadatos y miniaturas de clips (AVFoundation y ffmpeg/ffprobe) |
-| `SoundAnalyzer.swift` | Lector de WAV/BWF (chunks `fmt`, `bext`, `iXML`) |
-| `ReportBuilder.swift` | Genera el HTML del reporte y los CSV |
-| `PDFExporter.swift` | Convierte el HTML en PDF A4 paginado y anexa PDFs |
-| `Scripts/make-icon.swift` | Dibuja el logo y genera `Assets/AppIcon.icns` |
+`build-app.sh` compila la app y crea `dist/DMReport.app`, que puedes copiar a Aplicaciones. Si macOS no deja abrirla la primera vez, haz clic derecho en la app → **Abrir**.
 
 ## Limitaciones conocidas
 
