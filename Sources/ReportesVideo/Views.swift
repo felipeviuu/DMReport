@@ -53,6 +53,14 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var detail: some View {
+        if model.selectedItems.count > 1 {
+            MultiSelectionView()
+        } else {
+            singleDetail
+        }
+    }
+
+    @ViewBuilder private var singleDetail: some View {
         @Bindable var model = model
         switch model.selection {
         case .day(let id):
@@ -78,7 +86,7 @@ struct Sidebar: View {
 
     var body: some View {
         @Bindable var model = model
-        List(selection: $model.selection) {
+        List(selection: $model.selectedItems) {
             Label("Datos del reporte", systemImage: "doc.text").tag(SidebarItem.project)
             if model.days.isEmpty {
                 Section("Días de rodaje") {
@@ -108,6 +116,7 @@ struct Sidebar: View {
                 }
             }
         }
+        .onDeleteCommand { model.removeDays(model.selectedDayIDs) }
         .safeAreaInset(edge: .top) { SourceHeader() }
         .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 2).padding(4) } }
         .dropDestination(for: URL.self) { urls, _ in
@@ -116,11 +125,9 @@ struct Sidebar: View {
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Button { model.chooseFolders() } label: { Image(systemName: "plus") }.help("Agregar disco, días o carpetas")
-                Button {
-                    if case .day(let id) = model.selection { model.removeDay(id) }
-                } label: { Image(systemName: "minus") }
-                    .help("Quitar el día seleccionado")
-                    .disabled({ if case .day = model.selection { return false }; return true }())
+                Button { model.removeDays(model.selectedDayIDs) } label: { Image(systemName: "minus") }
+                    .help(model.selectedDayIDs.count > 1 ? "Quitar los \(model.selectedDayIDs.count) días seleccionados" : "Quitar los días seleccionados (⌘-clic para elegir varios)")
+                    .disabled(model.selectedDayIDs.isEmpty || model.isAnalyzing)
                 Spacer()
             }
             .buttonStyle(.borderless)
@@ -166,7 +173,14 @@ struct Sidebar: View {
                         Button("Exportar PDF de este día…") { model.exportDayPDF(d.id) }.disabled(!d.analyzed || model.isExporting)
                         Button("Mostrar en Finder") { NSWorkspace.shared.activateFileViewerSelecting([d.url]) }
                         Divider()
-                        Button("Quitar del reporte", role: .destructive) { model.removeDay(d.id) }
+                        let many = model.selectedDayIDs.count > 1 && model.selectedDayIDs.contains(d.id)
+                        if many {
+                            Button("Analizar los \(model.selectedDayIDs.count) días seleccionados") { model.analyze(dayIDs: model.selectedDayIDs) }
+                                .disabled(model.isAnalyzing)
+                        }
+                        Button(many ? "Quitar los \(model.selectedDayIDs.count) días seleccionados…" : "Quitar del reporte…", role: .destructive) {
+                            model.removeDays(many ? model.selectedDayIDs : [d.id])
+                        }
                     }
                 }
     }
@@ -395,7 +409,7 @@ struct DayDetailView: View {
                         }
                         if !FileManager.default.fileExists(atPath: url.path) { Text("(no encontrado)").foregroundStyle(.orange) }
                         Spacer()
-                        Button("Abrir") { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+                        Button("Abrir") { NSWorkspace.shared.open(url) }.buttonStyle(.link).disabled(!url.isFileURL)
                         Button { model.removePDF(url, from: day.id) } label: { Image(systemName: "minus.circle") }
                             .buttonStyle(.borderless).help("No anexar este PDF")
                     }
@@ -725,5 +739,47 @@ struct SceneTakeCell: View {
             clip.sceneSource = "manual"
             clip.sceneUncertain = nil
         })
+    }
+}
+
+
+// MARK: - Varios seleccionados
+
+struct MultiSelectionView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let ids = model.selectedDayIDs
+        let days = model.days.filter { ids.contains($0.id) }
+        VStack(spacing: 14) {
+            Image(systemName: "calendar.badge.checkmark").font(.system(size: 44)).foregroundStyle(.secondary)
+            if days.isEmpty {
+                Text("\(model.selectedItems.count) elementos seleccionados").font(.title2)
+                Text("Selecciona días (no rollos) para quitarlos o analizarlos juntos.").foregroundStyle(.secondary)
+            } else {
+                Text(days.count == 1 ? "1 día seleccionado" : "\(days.count) días seleccionados").font(.title2)
+                Text("\(days.map(\.clipCount).reduce(0, +)) clips · \(Format.duration(days.map(\.totalDuration).reduce(0, +))) · "
+                     + Set(days.map { DayScanner.volumeName($0.url.path) }).sorted().joined(separator: ", "))
+                    .foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(days) { d in
+                            Text(d.label + (d.displayDate.map { " · \($0)" } ?? "") + " · " + DayScanner.volumeName(d.url.path))
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+                HStack {
+                    Button("Analizar") { model.analyze(dayIDs: ids) }.disabled(model.isAnalyzing)
+                    Button("Quitar del reporte…", role: .destructive) { model.removeDays(ids) }.disabled(model.isAnalyzing)
+                }
+                .controlSize(.large)
+                Text("Quitar no borra nada del disco. Tecla ⌫ para quitar, ⌘-clic para cambiar la selección.")
+                    .font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(30)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle("Selección")
     }
 }

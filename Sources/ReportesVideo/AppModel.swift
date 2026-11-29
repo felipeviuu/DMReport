@@ -38,7 +38,17 @@ struct ProjectFile: Codable {
 final class AppModel {
     var project = ProjectInfo()
     var days: [DayEntry] = []
-    var selection: SidebarItem? = .project
+    /// Lo seleccionado en la barra lateral (admite varios con ⌘/⇧-clic).
+    var selectedItems: Set<SidebarItem> = [.project]
+    /// El elemento que muestra el panel de detalle (nil si hay varios seleccionados).
+    var selection: SidebarItem? {
+        get { selectedItems.count == 1 ? selectedItems.first : nil }
+        set { selectedItems = newValue.map { [$0] } ?? [] }
+    }
+    /// Días seleccionados en la barra lateral.
+    var selectedDayIDs: [UUID] {
+        days.map(\.id).filter { selectedItems.contains(.day($0)) }
+    }
     var thumbnailsPerClip = 3
     /// LUT del proyecto para las miniaturas (se aplica al mostrar y exportar).
     var lut = LUTSettings() {
@@ -117,15 +127,7 @@ final class AppModel {
 
     /// Quita del reporte todos los días que vienen de un disco o carpeta (pide confirmación).
     func removeSource(_ path: String) {
-        let ids = days.filter { sourcePath(of: $0) == path }.map(\.id)
-        guard !ids.isEmpty else { return }
-        let alert = NSAlert()
-        alert.messageText = "¿Quitar \(ids.count) días de \((path as NSString).lastPathComponent) del reporte?"
-        alert.informativeText = "Solo se quitan del reporte (con sus notas y análisis). No se borra nada del disco."
-        alert.addButton(withTitle: "Quitar")
-        alert.addButton(withTitle: "Cancelar")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        for id in ids { removeDay(id) }
+        removeDays(days.filter { sourcePath(of: $0) == path }.map(\.id))
     }
 
     func isConnected(_ day: DayEntry) -> Bool {
@@ -241,9 +243,31 @@ final class AppModel {
 
     func removeDay(_ id: UUID) {
         days.removeAll { $0.id == id }
-        if case .day(let d) = selection, d == id { selection = .project }
-        if case .roll(let d, _) = selection, d == id { selection = .project }
-        if case .sound(let d) = selection, d == id { selection = .project }
+        selectedItems = selectedItems.filter { item in
+            switch item {
+            case .day(let d), .roll(let d, _), .sound(let d): return d != id
+            default: return true
+            }
+        }
+        if selectedItems.isEmpty { selection = .project }
+    }
+
+    /// Quita varios días del reporte (pide confirmación). No borra nada del disco.
+    func removeDays(_ ids: [UUID]) {
+        let targets = days.filter { ids.contains($0.id) }
+        guard !targets.isEmpty, !isAnalyzing else { return }
+        let alert = NSAlert()
+        alert.messageText = targets.count == 1 ? "¿Quitar \(targets[0].label) del reporte?" : "¿Quitar \(targets.count) días del reporte?"
+        let names = targets.prefix(8).map { d in
+            "• " + d.label + (d.displayDate.map { " · \($0)" } ?? "") + " · " + DayScanner.volumeName(d.url.path)
+        }.joined(separator: "\n")
+        alert.informativeText = names + (targets.count > 8 ? "\n… y \(targets.count - 8) más" : "")
+            + "\n\nSe quitan del reporte con sus notas y análisis. No se borra nada del disco."
+        alert.addButton(withTitle: targets.count == 1 ? "Quitar" : "Quitar \(targets.count) días")
+        alert.addButton(withTitle: "Cancelar")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        for d in targets { removeDay(d.id) }
+        statusMessage = targets.count == 1 ? "Se quitó \(targets[0].label)" : "Se quitaron \(targets.count) días"
     }
 
     func dayIndex(_ id: UUID) -> Int? { days.firstIndex { $0.id == id } }

@@ -34,6 +34,7 @@ enum ReportBuilder {
         """
         <!doctype html><html lang="es"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
         <title>\(esc(title))</title><style>\(css)</style></head><body>
         \(body)
         <footer>Generado el \(esc(Format.dateTime.string(from: Date()))) con DMReport</footer>
@@ -129,7 +130,7 @@ enum ReportBuilder {
                 let tcs = r.clips.compactMap(\.timecode)
                 let tce = r.clips.compactMap { $0.timecodeEnd ?? $0.timecode }
                 let range = tcs.isEmpty ? "—" : "\(tcs.min()!) – \(tce.max()!)"
-                h += "<tr><td><b>\(esc(r.label))</b></td><td>\(esc(rollCamera(r) ?? "—"))</td><td class=\"r\">\(r.clips.count)</td><td class=\"r\">\(Format.duration(r.totalDuration))</td><td class=\"r\">\(Format.bytes(r.totalBytes))</td><td class=\"mono\">\(range)</td><td>\(rollBadge(r, d.verifications(for: r.url)))</td></tr>"
+                h += "<tr><td><b>\(esc(r.label))</b></td><td>\(esc(rollCamera(r) ?? "—"))</td><td class=\"r\">\(r.clips.count)</td><td class=\"r\">\(Format.duration(r.totalDuration))</td><td class=\"r\">\(Format.bytes(r.totalBytes))</td><td class=\"mono\">\(esc(range))</td><td>\(rollBadge(r, d.verifications(for: r.url)))</td></tr>"
             }
             h += "</tbody></table>"
         }
@@ -151,7 +152,7 @@ enum ReportBuilder {
 
         if !d.attachedPDFs.isEmpty {
             h += "<p class=\"small muted\">Anexado al final de este día: "
-            h += d.attachedPDFs.map { u in forHTML ? "<a href=\"\(esc(u.absoluteString))\">\(esc(u.lastPathComponent))</a>" : esc(u.lastPathComponent) }.joined(separator: ", ")
+            h += d.attachedPDFs.map { u in forHTML && u.isFileURL ? "<a href=\"\(esc(u.absoluteString))\">\(esc(u.lastPathComponent))</a>" : esc(u.lastPathComponent) }.joined(separator: ", ")
             h += "</p>"
         }
 

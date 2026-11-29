@@ -68,7 +68,12 @@ final class PDFExporter: NSObject, WKNavigationDelegate {
         let scale = contentW / Self.layoutWidth
         let pageH = (contentH / scale).rounded(.down)   // alto de hoja en px CSS
 
-        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: Self.layoutWidth, height: pageH))
+        // El HTML lleva datos de las tarjetas (nombres, metadatos, ALE): sin JavaScript de la
+        // página y sin navegación. evaluateJavaScript (nuestro) sigue funcionando.
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: Self.layoutWidth, height: pageH), configuration: config)
         web.navigationDelegate = self
         let pdfCSS = "body{padding:0 !important;max-width:none !important}section.day{margin-top:0 !important}"
         let html = html.replacingOccurrences(of: "</style>", with: pdfCSS + "</style>")
@@ -133,6 +138,13 @@ final class PDFExporter: NSObject, WKNavigationDelegate {
 
     private static func err(_ s: String) -> NSError {
         NSError(domain: "PDFExporter", code: 1, userInfo: [NSLocalizedDescriptionKey: s])
+    }
+
+    /// Solo se permite la carga inicial (loadHTMLString con baseURL nil → about:blank).
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        let initial = navigationAction.request.url?.absoluteString == "about:blank" && navigationAction.navigationType == .other
+        decisionHandler(initial ? .allow : .cancel)
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
