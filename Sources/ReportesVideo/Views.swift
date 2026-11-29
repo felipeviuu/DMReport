@@ -11,7 +11,7 @@ struct ReportesVideoApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Reportes Video") {
+        WindowGroup("DMReport") {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 1000, minHeight: 640)

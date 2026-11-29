@@ -36,7 +36,7 @@ enum ReportBuilder {
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>\(esc(title))</title><style>\(css)</style></head><body>
         \(body)
-        <footer>Generado el \(esc(Format.dateTime.string(from: Date()))) con Reportes Video</footer>
+        <footer>Generado el \(esc(Format.dateTime.string(from: Date()))) con DMReport</footer>
         </body></html>
         """
     }
