@@ -381,6 +381,9 @@ enum Format {
     static let dateOnly: DateFormatter = {
         let f = DateFormatter(); f.dateStyle = .long; f.timeStyle = .none; return f
     }()
+    static let shortDate: DateFormatter = {
+        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("d MMM"); return f
+    }()
     static let timeOnly: DateFormatter = {
         let f = DateFormatter(); f.dateStyle = .none; f.timeStyle = .short; return f
     }()

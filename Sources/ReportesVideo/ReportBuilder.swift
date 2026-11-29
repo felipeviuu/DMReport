@@ -53,6 +53,13 @@ enum ReportBuilder {
 
         var h = "<header class=\"cover\"><div class=\"kicker\">\(days.count > 1 ? "Master report" : "Reporte de rodaje")</div>"
         h += "<h1>\(esc(project.title))</h1>" + projectMeta(project)
+        let origins = Array(NSOrderedSet(array: days.map { $0.url.deletingLastPathComponent().path })) as? [String] ?? []
+        if !origins.isEmpty {
+            h += "<p class=\"path\"><b>Origen:</b> " + origins.map { o in
+                let disk = DayScanner.volumeName(o)
+                return esc(o) + (o == "/Volumes/" + disk ? "" : " (disco \(esc(disk)))")
+            }.joined(separator: " · ") + "</p>"
+        }
         if !project.notes.isEmpty { h += "<p class=\"notes\">\(esc(project.notes))</p>" }
         h += "<div class=\"stats\">"
         h += stat("\(days.count)", days.count == 1 ? "día" : "días")
@@ -64,10 +71,12 @@ enum ReportBuilder {
         h += "</div>"
 
         h += "<table class=\"index\"><thead><tr><th>Día</th><th>Fecha</th><th class=\"r\">Rollos</th><th class=\"r\">Clips</th><th class=\"r\">Duración</th><th class=\"r\">Tamaño</th><th class=\"r\">Sonido</th><th>Verificadas</th><th>Camera report</th></tr></thead><tbody>"
+        let multiDisk = Set(days.map { $0.url.deletingLastPathComponent().path }).count > 1
         for d in days {
             let cs = d.copyStatus
             let vText = cs.total == 0 ? "—" : (cs.ok == cs.total ? "<span class=\"ok\">✓ \(cs.ok)/\(cs.total)</span>" : "<span class=\"warn\">\(cs.ok)/\(cs.total)</span>")
-            h += "<tr><td><b>\(esc(d.label))</b></td><td>\(esc(d.displayDate ?? ""))</td><td class=\"r\">\(d.rolls.count)</td><td class=\"r\">\(d.clipCount)</td><td class=\"r\">\(Format.duration(d.totalDuration))</td><td class=\"r\">\(Format.bytes(d.totalBytes))</td><td class=\"r\">\(d.soundCount)</td><td>\(vText)</td><td>\(d.attachedPDFs.isEmpty ? "<span class=\"muted\">—</span>" : "Anexado")</td></tr>"
+            let diskTag = multiDisk ? "<br><span class=\"muted small\">\(esc(DayScanner.volumeName(d.url.path)))</span>" : ""
+            h += "<tr><td><b>\(esc(d.label))</b>\(diskTag)</td><td>\(esc(d.displayDate ?? ""))</td><td class=\"r\">\(d.rolls.count)</td><td class=\"r\">\(d.clipCount)</td><td class=\"r\">\(Format.duration(d.totalDuration))</td><td class=\"r\">\(Format.bytes(d.totalBytes))</td><td class=\"r\">\(d.soundCount)</td><td>\(vText)</td><td>\(d.attachedPDFs.isEmpty ? "<span class=\"muted\">—</span>" : "Anexado")</td></tr>"
         }
         h += "</tbody></table>"
 

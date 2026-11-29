@@ -59,6 +59,81 @@ final class AppModel {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.autosaveNow(sync: true) }
         }
+        // Al conectar o desconectar un disco, se actualiza el estado del origen.
+        let wsc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            wsc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.mountTick += 1 }
+            }
+        }
+    }
+
+    // MARK: Origen (disco / carpeta del reporte)
+
+    /// Cambia cuando se conecta o desconecta un disco, para refrescar la vista.
+    var mountTick = 0
+
+    /// Un disco o carpeta de donde vienen los días del reporte.
+    struct SourceLocation: Identifiable {
+        var id: String { path }
+        var name: String          // DISCO_A
+        var path: String          // /Volumes/DISCO_A
+        var volumeName: String?   // disco que la contiene, si la carpeta no es la raíz del disco
+        var dayCount: Int
+        var connected: Bool
+        var isExternal: Bool
+    }
+
+    var sources: [SourceLocation] {
+        _ = mountTick
+        var order: [String] = []
+        var groups: [String: [DayEntry]] = [:]
+        for d in days {
+            let parent = d.url.deletingLastPathComponent().standardizedFileURL.path
+            if groups[parent] == nil { order.append(parent) }
+            groups[parent, default: []].append(d)
+        }
+        return order.map { path in
+            let comps = (path as NSString).pathComponents
+            let isVolume = comps.count >= 3 && comps[1] == "Volumes"
+            let volume = isVolume ? comps[2] : nil
+            let name = (isVolume && comps.count == 3) ? comps[2] : (path as NSString).lastPathComponent
+            let connected = groups[path]!.contains { FileManager.default.fileExists(atPath: $0.url.path) }
+            return SourceLocation(name: name, path: path, volumeName: (volume == name) ? nil : volume,
+                                  dayCount: groups[path]!.count, connected: connected, isExternal: isVolume)
+        }
+    }
+
+    func sourcePath(of day: DayEntry) -> String {
+        day.url.deletingLastPathComponent().standardizedFileURL.path
+    }
+
+    /// Quita del reporte todos los días que vienen de un disco o carpeta (pide confirmación).
+    func removeSource(_ path: String) {
+        let ids = days.filter { sourcePath(of: $0) == path }.map(\.id)
+        guard !ids.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = "¿Quitar \(ids.count) días de \((path as NSString).lastPathComponent) del reporte?"
+        alert.informativeText = "Solo se quitan del reporte (con sus notas y análisis). No se borra nada del disco."
+        alert.addButton(withTitle: "Quitar")
+        alert.addButton(withTitle: "Cancelar")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        for id in ids { removeDay(id) }
+    }
+
+    func isConnected(_ day: DayEntry) -> Bool {
+        _ = mountTick
+        return FileManager.default.fileExists(atPath: day.url.path)
+    }
+
+    /// Línea corta para el subtítulo de la ventana: "PROYECTO · DISCO_A · 8 días".
+    var contextLine: String {
+        var parts: [String] = []
+        let names = sources.map(\.name)
+        if !names.isEmpty { parts.append(names.joined(separator: ", ")) }
+        if !days.isEmpty { parts.append(days.count == 1 ? "1 día" : "\(days.count) días") }
+        if let f = projectFileURL { parts.append(f.lastPathComponent) }
+        return parts.isEmpty ? "Sin disco: agrega el disco del rodaje con +" : parts.joined(separator: " · ")
     }
 
     func rememberDefaults() {
@@ -190,10 +265,17 @@ final class AppModel {
 
     func analyze(all: Bool) { analyze(dayIDs: days.filter { all || !$0.analyzed }.map(\.id)) }
 
-    func analyze(dayIDs: [UUID]) {
-        guard !isAnalyzing, !dayIDs.isEmpty else { return }
+    func analyze(dayIDs requested: [UUID]) {
+        guard !isAnalyzing, !requested.isEmpty else { return }
+        // Un día cuyo disco no está conectado no se analiza: se perderían sus datos.
+        let offline = days.filter { requested.contains($0.id) && !isConnected($0) }
+        let dayIDs = requested.filter { id in !offline.contains { $0.id == id } }
+        if !offline.isEmpty {
+            let disks = Set(offline.map { DayScanner.volumeName($0.url.path) }).sorted().joined(separator: ", ")
+            errorMessage = "No se analizó \(offline.map(\.label).joined(separator: ", ")) porque su disco (\(disks)) no está conectado. Conéctalo y vuelve a analizar."
+        }
+        guard !dayIDs.isEmpty else { return }
         isAnalyzing = true
-        errorMessage = nil
         statusMessage = nil
         progressDone = 0
         progressTotal = 0

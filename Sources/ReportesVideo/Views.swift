@@ -40,18 +40,7 @@ struct ContentView: View {
         NavigationSplitView {
             Sidebar().navigationSplitViewColumnWidth(min: 230, ideal: 270)
         } detail: {
-            switch model.selection {
-            case .day(let id):
-                if let i = model.dayIndex(id) { DayDetailView(day: $model.days[i]) } else { ProjectForm() }
-            case .roll(let dayID, let rollID):
-                if let i = model.dayIndex(dayID), let r = model.days[i].rolls.firstIndex(where: { $0.id == rollID }) {
-                    RollDetailView(roll: $model.days[i].rolls[r], verifications: model.days[i].verifications(for: model.days[i].rolls[r].url))
-                } else { ProjectForm() }
-            case .sound(let dayID):
-                if let i = model.dayIndex(dayID) { SoundDetailView(day: $model.days[i]) } else { ProjectForm() }
-            default:
-                ProjectForm()
-            }
+            detail.navigationSubtitle(model.contextLine)
         }
         .toolbar { MainToolbar() }
         .safeAreaInset(edge: .bottom) { StatusBar() }
@@ -61,6 +50,22 @@ struct ContentView: View {
         .alert("Error", isPresented: .constant(model.errorMessage != nil)) {
             Button("OK") { model.errorMessage = nil }
         } message: { Text(model.errorMessage ?? "") }
+    }
+
+    @ViewBuilder private var detail: some View {
+        @Bindable var model = model
+        switch model.selection {
+        case .day(let id):
+            if let i = model.dayIndex(id) { DayDetailView(day: $model.days[i]) } else { ProjectForm() }
+        case .roll(let dayID, let rollID):
+            if let i = model.dayIndex(dayID), let r = model.days[i].rolls.firstIndex(where: { $0.id == rollID }) {
+                RollDetailView(roll: $model.days[i].rolls[r], verifications: model.days[i].verifications(for: model.days[i].rolls[r].url))
+            } else { ProjectForm() }
+        case .sound(let dayID):
+            if let i = model.dayIndex(dayID) { SoundDetailView(day: $model.days[i]) } else { ProjectForm() }
+        default:
+            ProjectForm()
+        }
     }
 }
 
@@ -75,51 +80,35 @@ struct Sidebar: View {
         @Bindable var model = model
         List(selection: $model.selection) {
             Label("Datos del reporte", systemImage: "doc.text").tag(SidebarItem.project)
-            Section("Días de rodaje") {
-                ForEach(model.days) { d in
-                    DisclosureGroup(isExpanded: Binding(get: { expanded.contains(d.id) },
-                                                        set: { if $0 { expanded.insert(d.id) } else { expanded.remove(d.id) } })) {
-                        ForEach(d.rolls) { r in
-                            HStack {
-                                Label(r.label, systemImage: "film")
-                                Spacer()
-                                if r.manualVerification.isEmpty {
-                                    VerificationDot(records: d.verifications(for: r.url))
-                                } else {
-                                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).help("Confirmado por el DIT")
-                                }
-                            }
-                            .tag(SidebarItem.roll(day: d.id, roll: r.id))
-                        }
-                        if !d.sound.isEmpty {
-                            Label("Sonido (\(d.soundCount))", systemImage: "waveform").tag(SidebarItem.sound(day: d.id))
-                        }
-                    } label: {
-                        HStack {
-                            Image(systemName: d.analyzed ? "calendar" : "calendar.badge.clock")
-                                .foregroundStyle(d.analyzed ? Color.accentColor : .secondary)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(d.label).lineLimit(1)
-                                Text(d.analyzed ? "\(d.rolls.count) rollos · \(d.clipCount) clips" + (d.soundCount > 0 ? " · \(d.soundCount) wav" : "")
-                                                : (d.displayDate ?? "Sin analizar"))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .tag(SidebarItem.day(d.id))
-                        .contextMenu {
-                            Button("Analizar este día") { model.analyze(dayIDs: [d.id]) }.disabled(model.isAnalyzing)
-                            Button("Exportar PDF de este día…") { model.exportDayPDF(d.id) }.disabled(!d.analyzed || model.isExporting)
-                            Button("Mostrar en Finder") { NSWorkspace.shared.activateFileViewerSelecting([d.url]) }
-                            Divider()
-                            Button("Quitar del reporte", role: .destructive) { model.removeDay(d.id) }
-                        }
-                    }
-                }
-                if model.days.isEmpty {
+            if model.days.isEmpty {
+                Section("Días de rodaje") {
                     Text("Arrastra aquí el disco del rodaje, uno o varios días, o usa +").font(.callout).foregroundStyle(.secondary)
                 }
             }
+            // Un grupo por disco o carpeta de origen, para distinguir el original del respaldo.
+            ForEach(model.sources) { src in
+                Section {
+                    ForEach(model.days.filter { model.sourcePath(of: $0) == src.path }) { d in
+                        dayRow(d)
+                    }
+                } header: {
+                    HStack(spacing: 5) {
+                        Image(systemName: src.connected ? "externaldrive.fill" : "externaldrive.badge.xmark")
+                            .foregroundStyle(src.connected ? Color.secondary : Color.orange)
+                        Text(src.name).lineLimit(1)
+                        Text("· \(src.dayCount) \(src.dayCount == 1 ? "día" : "días")").foregroundStyle(.tertiary)
+                    }
+                    .help(src.path)
+                    .contextMenu {
+                        Button("Mostrar en Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: src.path)]) }
+                            .disabled(!src.connected)
+                        Divider()
+                        Button("Quitar los días de \(src.name) del reporte…", role: .destructive) { model.removeSource(src.path) }
+                    }
+                }
+            }
         }
+        .safeAreaInset(edge: .top) { SourceHeader() }
         .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 2).padding(4) } }
         .dropDestination(for: URL.self) { urls, _ in
             model.addLocations(urls); return true
@@ -137,6 +126,49 @@ struct Sidebar: View {
             .buttonStyle(.borderless)
             .padding(8)
         }
+    }
+
+    @ViewBuilder private func dayRow(_ d: DayEntry) -> some View {
+                DisclosureGroup(isExpanded: Binding(get: { expanded.contains(d.id) },
+                                                    set: { if $0 { expanded.insert(d.id) } else { expanded.remove(d.id) } })) {
+                    ForEach(d.rolls) { r in
+                        HStack {
+                            Label(r.label, systemImage: "film")
+                            Spacer()
+                            if r.manualVerification.isEmpty {
+                                VerificationDot(records: d.verifications(for: r.url))
+                            } else {
+                                Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).help("Confirmado por el DIT")
+                            }
+                        }
+                        .tag(SidebarItem.roll(day: d.id, roll: r.id))
+                    }
+                    if !d.sound.isEmpty {
+                        Label("Sonido (\(d.soundCount))", systemImage: "waveform").tag(SidebarItem.sound(day: d.id))
+                    }
+                } label: {
+                    HStack {
+                        let online = model.isConnected(d)
+                        Image(systemName: !online ? "externaldrive.badge.xmark" : (d.analyzed ? "calendar" : "calendar.badge.clock"))
+                            .foregroundStyle(!online ? Color.orange : (d.analyzed ? Color.accentColor : .secondary))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(d.label).lineLimit(1)
+                            Text(!online ? "Disco desconectado" :
+                                 d.analyzed ? (d.date.map { Format.shortDate.string(from: $0) + " · " } ?? "") + "\(d.rolls.count) rollos · \(d.clipCount) clips" + (d.soundCount > 0 ? " · \(d.soundCount) wav" : "")
+                                            : (d.displayDate ?? "Sin analizar"))
+                                .font(.caption).foregroundStyle(!online ? Color.orange : .secondary)
+                        }
+                    }
+                    .tag(SidebarItem.day(d.id))
+                    .help(d.url.path)
+                    .contextMenu {
+                        Button("Analizar este día") { model.analyze(dayIDs: [d.id]) }.disabled(model.isAnalyzing)
+                        Button("Exportar PDF de este día…") { model.exportDayPDF(d.id) }.disabled(!d.analyzed || model.isExporting)
+                        Button("Mostrar en Finder") { NSWorkspace.shared.activateFileViewerSelecting([d.url]) }
+                        Divider()
+                        Button("Quitar del reporte", role: .destructive) { model.removeDay(d.id) }
+                    }
+                }
     }
 }
 
@@ -300,6 +332,13 @@ struct DayDetailView: View {
 
     var body: some View {
         Form {
+            if !model.isConnected(day) {
+                Section {
+                    Label("El disco de este día no está conectado (\(DayScanner.volumeName(day.url.path))). Puedes ver y exportar lo ya analizado, pero para volver a analizar hay que conectarlo.",
+                          systemImage: "externaldrive.badge.xmark")
+                        .foregroundStyle(.orange)
+                }
+            }
             Section {
                 TextField("Nombre en el reporte", text: $day.label)
                 DatePicker("Fecha de rodaje", selection: Binding(get: { day.date ?? Date() }, set: { day.date = $0 }), displayedComponents: .date)
@@ -399,7 +438,7 @@ struct DayDetailView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(day.label + (day.displayDate.map { " · \($0)" } ?? ""))
+        .navigationTitle(day.label + (day.displayDate.map { " · \($0)" } ?? "") + " · " + DayScanner.volumeName(day.url.path))
     }
 }
 
@@ -537,4 +576,79 @@ struct Thumb: View {
 
 extension String {
     func ifEmpty(_ fallback: String) -> String { isEmpty ? fallback : self }
+}
+
+
+// MARK: - Origen del reporte
+
+/// Recuadro arriba de la barra lateral: qué reporte es y de qué disco/carpeta viene.
+struct SourceHeader: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text.fill").foregroundStyle(Color.accentColor)
+                Text(model.project.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Sin título" : model.project.title)
+                    .font(.headline).lineLimit(1)
+            }
+            if !model.project.production.isEmpty {
+                Text(model.project.production).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+
+            if model.sources.isEmpty {
+                Label("Sin disco: agrega el disco del rodaje con +", systemImage: "externaldrive.badge.questionmark")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(model.sources) { s in
+                HStack(alignment: .top, spacing: 8) {
+                    icon(for: s).frame(width: 28, height: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text(s.name).fontWeight(.semibold).lineLimit(1)
+                            Circle().fill(s.connected ? Color.green : Color.orange).frame(width: 7, height: 7)
+                                .help(s.connected ? "Conectado" : "Desconectado")
+                        }
+                        Text((s.connected ? "" : "Desconectado · ") + (s.volumeName.map { "en \($0) · " } ?? "")
+                             + (s.dayCount == 1 ? "1 día" : "\(s.dayCount) días"))
+                            .font(.caption).foregroundStyle(s.connected ? Color.secondary : Color.orange)
+                        Text(s.path).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .contentShape(Rectangle())
+                .help(s.path)
+                .onTapGesture(count: 2) { reveal(s) }
+                .contextMenu {
+                    Button("Mostrar en Finder") { reveal(s) }.disabled(!s.connected)
+                    Button("Copiar ruta") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(s.path, forType: .string)
+                    }
+                }
+            }
+
+            if let f = model.projectFileURL {
+                Label(f.lastPathComponent, systemImage: "doc").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).help("Proyecto guardado en \(f.path)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder private func icon(for s: AppModel.SourceLocation) -> some View {
+        if s.connected {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: s.path)).resizable().aspectRatio(contentMode: .fit)
+        } else {
+            Image(systemName: "externaldrive.badge.xmark").font(.system(size: 20)).foregroundStyle(.orange)
+        }
+    }
+
+    private func reveal(_ s: AppModel.SourceLocation) {
+        guard s.connected else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: s.path)])
+    }
 }
