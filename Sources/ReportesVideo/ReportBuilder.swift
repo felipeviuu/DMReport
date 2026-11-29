@@ -223,7 +223,7 @@ enum ReportBuilder {
             h += "</div><div class=\"info\"><h4>\(esc(c.fileName))"
             if let s = c.scene {
                 let warn = c.sceneUncertain == true ? " ⚠︎" : ""
-                h += " <span class=\"tag\(c.sceneUncertain == true ? " tagwarn" : "")\" title=\"\(esc(c.sceneSource ?? ""))\">Esc. \(esc(s))\(c.take.map { " / T\(esc($0))" } ?? "")\(warn)</span>"
+                h += " <span class=\"tag\(c.sceneUncertain == true ? " tagwarn" : "")\" title=\"\(esc(c.sceneSource ?? ""))\">Esc. \(esc(s))\(c.take.map { t in " / " + (Int(t) != nil ? "T" : "") + esc(t) } ?? "")\(warn)</span>"
                 if let src = c.sceneSource { h += " <span class=\"src\">\(esc(src == "sonido" ? "por sonido" : src == "ZoeLog" ? "por ZoeLog" : src))</span>" }
             }
             h += "</h4>"

@@ -177,62 +177,117 @@ enum SceneMatcher {
         let zoeByRoll = Dictionary(grouping: zoe, by: { $0.roll.uppercased() })
 
         for ri in day.rolls.indices {
-            // 1. Por timecode con el sonido
+            // 1. Por timecode con el sonido. Dentro de un rollo, si un WAV se solapa con varios
+            //    clips (falsos arranques con el sonido grabando), solo el que más se solapa toma
+            //    escena/toma del sonido; los demás quedan como "secundarios" para ZoeLog.
+            var bestByClip: [Int: (sound: SoundClip, overlap: Double)] = [:]
             for ci in day.rolls[ri].clips.indices {
                 var c = day.rolls[ri].clips[ci]
                 if c.sceneSource != "manual" && c.sceneSource != "ALE" {
                     c.scene = nil; c.take = nil; c.sceneSource = nil; c.sceneUncertain = nil
                 }
                 c.soundFile = nil
-                guard let cs = Timecode.seconds(c.timecode, fps: c.frameRate) else { day.rolls[ri].clips[ci] = c; continue }
+                defer { day.rolls[ri].clips[ci] = c }
+                guard let cs = Timecode.seconds(c.timecode, fps: c.frameRate) else { continue }
                 let ce = Timecode.seconds(c.timecodeEnd, fps: c.frameRate) ?? cs + (c.duration ?? 0)
                 let dur = max(ce - cs, 0.1)
                 let best = sounds.map { s in (s, min(ce, s.end) - max(cs, s.start)) }
                     .filter { $0.1 >= min(2, dur * 0.3) }
                     .max { $0.1 < $1.1 }
-                if let (s, _) = best {
+                if let (s, ov) = best {
                     c.soundFile = s.clip.fileName
                     soundToClips[s.clip.fileName, default: []].append(c.fileName)
-                    if c.sceneSource == nil, let sc = s.clip.scene {
-                        c.scene = displayScene(fromSound: sc)
-                        c.take = s.clip.take.map(normalizeTake)
-                        c.sceneSource = "sonido"
-                        summary.bySound += 1
-                    }
+                    bestByClip[ci] = (s.clip, ov)
                 }
-                day.rolls[ri].clips[ci] = c
+            }
+            var winner: [String: Int] = [:]   // WAV → clip con más solape en este rollo
+            for (ci, b) in bestByClip {
+                if let w = winner[b.sound.fileName], bestByClip[w]!.overlap >= b.overlap { continue }
+                winner[b.sound.fileName] = ci
+            }
+            var secondary: [Int: SoundClip] = [:]
+            for (ci, b) in bestByClip {
+                guard day.rolls[ri].clips[ci].sceneSource == nil, let sc = b.sound.scene else { continue }
+                if winner[b.sound.fileName] == ci {
+                    day.rolls[ri].clips[ci].scene = displayScene(fromSound: sc)
+                    day.rolls[ri].clips[ci].take = b.sound.take.map(normalizeTake)
+                    day.rolls[ri].clips[ci].sceneSource = "sonido"
+                    summary.bySound += 1
+                } else {
+                    secondary[ci] = b.sound
+                }
             }
 
             // 2. Por orden de ZoeLog
-            guard let rollKey = zoeRollKey(for: day.rolls[ri], in: Array(zoeByRoll.keys)), let list = zoeByRoll[rollKey] else { continue }
+            guard let rollKey = zoeRollKey(for: day.rolls[ri], in: Array(zoeByRoll.keys)), let list = zoeByRoll[rollKey] else {
+                // Sin camera report: los secundarios usan el sonido, marcados para revisar.
+                for (ci, snd) in secondary where day.rolls[ri].clips[ci].sceneSource == nil {
+                    day.rolls[ri].clips[ci].scene = snd.scene.map(displayScene(fromSound:))
+                    day.rolls[ri].clips[ci].take = snd.take.map(normalizeTake)
+                    day.rolls[ri].clips[ci].sceneSource = "sonido"
+                    day.rolls[ri].clips[ci].sceneUncertain = true
+                    summary.bySound += 1; summary.uncertain += 1
+                }
+                continue
+            }
             summary.zoeLogRolls.append(rollKey)
+            func knownToZoe(_ scene: String?) -> Bool {
+                guard let scene else { return false }
+                return list.contains { sceneMatches($0.scene, scene) }
+            }
             let order = day.rolls[ri].clips.indices.sorted {
                 let a = day.rolls[ri].clips[$0], b = day.rolls[ri].clips[$1]
                 return (Timecode.seconds(a.timecode, fps: a.frameRate) ?? 0, a.fileName) < (Timecode.seconds(b.timecode, fps: b.frameRate) ?? 0, b.fileName)
             }
             let countsMatch = list.count == order.count
-            let clips = order.map { day.rolls[ri].clips[$0] }
+            // Para alinear, una escena que ZoeLog no conoce (p. ej. el nombre del ambiente
+            // que grabó sonido) cuenta como "sin dato".
+            let clips = order.map { idx -> ClipInfo in
+                var c = day.rolls[ri].clips[idx]
+                if c.sceneSource == "sonido", !knownToZoe(c.scene) { c.scene = nil; c.take = nil }
+                return c
+            }
             let pairs = align(clips: clips, takes: list)
             for (k, ci) in order.enumerated() {
-                guard let i = pairs[k] else { continue }
                 var c = day.rolls[ri].clips[ci]
-                let t = list[i]
-                if c.sceneSource == nil {
-                    // Clip sin sonido: escena/toma por el orden de ZoeLog.
-                    c.scene = t.scene
-                    c.take = t.take
-                    c.sceneSource = "ZoeLog"
-                    c.sceneUncertain = countsMatch ? nil : true
-                    summary.byZoeLog += 1
-                    if !countsMatch { summary.uncertain += 1 }
-                } else if c.sceneSource == "sonido", let sc = c.scene, sceneMatches(t.scene, sc), normalizeTake(t.take) == normalizeTake(c.take ?? "") {
-                    c.scene = t.scene   // mismo plano: usar el nombre de ZoeLog (p. ej. "70/broll")
+                defer { day.rolls[ri].clips[ci] = c }
+                if let i = pairs[k] {
+                    let t = list[i]
+                    if c.sceneSource == nil || (c.sceneSource == "sonido" && !knownToZoe(c.scene)) {
+                        // Sin sonido, falso arranque o escena que el camera report no tiene:
+                        // manda el orden de ZoeLog.
+                        if c.sceneSource == "sonido" { summary.bySound -= 1 }
+                        c.scene = t.scene
+                        c.take = t.take
+                        c.sceneSource = "ZoeLog"
+                        c.sceneUncertain = countsMatch ? nil : true
+                        summary.byZoeLog += 1
+                        if !countsMatch { summary.uncertain += 1 }
+                    } else if c.sceneSource == "sonido", let sc = c.scene, sceneMatches(t.scene, sc), normalizeTake(t.take) == normalizeTake(c.take ?? "") {
+                        c.scene = t.scene   // mismo plano: usar el nombre de ZoeLog (p. ej. "70/broll")
+                    }
+                    c.lens = t.lens ?? c.lens
+                    c.filters = t.filters ?? c.filters
+                    c.stop = t.stop ?? c.stop
+                    if c.whiteBalance == nil { c.whiteBalance = t.colorTemp }
+                } else if c.sceneSource == nil, let snd = secondary[ci] {
+                    // Falso arranque que ZoeLog no lista: queda con el sonido, para revisar.
+                    c.scene = snd.scene.map(displayScene(fromSound:))
+                    c.take = snd.take.map(normalizeTake)
+                    c.sceneSource = "sonido"
+                    c.sceneUncertain = true
+                    summary.bySound += 1; summary.uncertain += 1
                 }
-                c.lens = t.lens ?? c.lens
-                c.filters = t.filters ?? c.filters
-                c.stop = t.stop ?? c.stop
-                if c.whiteBalance == nil { c.whiteBalance = t.colorTemp }
-                day.rolls[ri].clips[ci] = c
+                // Toma que ZoeLog no lista: hereda lente/filtros/stop de la misma escena.
+                if c.lens == nil, let sc = c.scene, let t = list.first(where: { sceneMatches($0.scene, sc) }) {
+                    if normalizeScene(sc) != normalizeScene(t.scene), normalizeScene(sc).hasPrefix(normalizeScene(t.scene) + "/") {
+                        c.scene = t.scene   // "35/broll/1" (sonido) → "35/broll" (ZoeLog)
+                    }
+                    c.lens = t.lens
+                    c.filters = c.filters ?? t.filters
+                    c.stop = c.stop ?? t.stop
+                    if c.whiteBalance == nil { c.whiteBalance = t.colorTemp }
+                }
             }
         }
 
