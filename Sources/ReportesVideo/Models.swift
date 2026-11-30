@@ -282,6 +282,8 @@ struct SoundClip: Identifiable, Codable, Equatable {
     var project: String?
     var circled: Bool = false
     var timecode: String?
+    /// Inicio exacto en segundos desde medianoche (de las muestras del BWF), para sincronizar sin redondear a cuadros.
+    var startSeconds: Double?
     var fps: String?
     var trackNames: [String] = []
     var note: String?

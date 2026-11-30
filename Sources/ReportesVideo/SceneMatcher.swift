@@ -166,9 +166,12 @@ enum SceneMatcher {
     @discardableResult
     static func apply(to day: inout DayEntry) -> Summary {
         var summary = Summary()
-        let sounds: [(clip: SoundClip, start: Double, end: Double)] = day.sound.flatMap(\.files).compactMap { s in
-            guard let st = Timecode.seconds(s.timecode, fps: SoundAnalyzer.parseFPS(s.fps)), let d = s.duration, d > 0 else { return nil }
-            return (s, st, st + d)
+        let sounds: [(clip: SoundClip, start: Double, end: Double, rank: Int)] = day.sound.flatMap { g in
+            g.files.compactMap { s in
+                guard let st = s.startSeconds ?? Timecode.seconds(s.timecode, fps: SoundAnalyzer.parseFPS(s.fps)),
+                      let d = s.duration, d > 0 else { return nil }
+                return (s, st, st + d, soundRank(s, groupLabel: g.label))
+            }
         }
         var soundToClips: [String: [String]] = [:]
 
@@ -191,9 +194,11 @@ enum SceneMatcher {
                 guard let cs = Timecode.seconds(c.timecode, fps: c.frameRate) else { continue }
                 let ce = Timecode.seconds(c.timecodeEnd, fps: c.frameRate) ?? cs + (c.duration ?? 0)
                 let dur = max(ce - cs, 0.1)
+                // Entre los WAV que se solapan, manda el sonido directo (con escena, fuera de carpetas de
+                // ambiente) y después el que más se solapa: un Zoom de ambiente suele cubrir el clip entero.
                 let best = sounds.map { s in (s, min(ce, s.end) - max(cs, s.start)) }
                     .filter { $0.1 >= min(2, dur * 0.3) }
-                    .max { $0.1 < $1.1 }
+                    .max { ($0.0.rank, $0.1) < ($1.0.rank, $1.1) }
                 if let (s, ov) = best {
                     c.soundFile = s.clip.fileName
                     soundToClips[s.clip.fileName, default: []].append(c.fileName)
@@ -299,6 +304,19 @@ enum SceneMatcher {
             }
         }
         return summary
+    }
+
+    /// Carpeta o archivo de ambiente (AMB, Audio-AMB_FOLDER02, ambiente, room tone…).
+    static func isAmbient(_ text: String) -> Bool {
+        let tokens = text.lowercased().split { !$0.isLetter }
+        return tokens.contains { ["amb", "ambient", "ambiente", "ambience", "ambiance", "roomtone", "wild"].contains($0) }
+            || text.lowercased().contains("room tone")
+    }
+
+    /// Prioridad de un WAV para un clip: 2 = sonido directo con escena, 1 = sin escena, 0 = ambiente.
+    static func soundRank(_ s: SoundClip, groupLabel: String) -> Int {
+        if isAmbient(groupLabel) || isAmbient(s.fileName) { return 0 }
+        return (s.scene?.isEmpty == false) ? 2 : 1
     }
 
     /// Alinea la secuencia de clips (en orden de timecode) con la de tomas de ZoeLog

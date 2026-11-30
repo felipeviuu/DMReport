@@ -9,6 +9,12 @@ let package = Package(
             name: "ReportesVideo",
             path: "Sources/ReportesVideo",
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "ReportesVideoTests",
+            dependencies: ["ReportesVideo"],
+            path: "Tests/ReportesVideoTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
 )

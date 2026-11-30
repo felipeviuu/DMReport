@@ -47,6 +47,7 @@ struct ContentView: View {
         .onChange(of: model.project) { model.scheduleAutosave() }
         .onChange(of: model.days) { model.scheduleAutosave() }
         .onChange(of: model.thumbnailsPerClip) { model.scheduleAutosave() }
+        .onChange(of: model.proxySettings) { model.scheduleAutosave() }
         .alert("Error", isPresented: .constant(model.errorMessage != nil)) {
             Button("OK") { model.errorMessage = nil }
         } message: { Text(model.errorMessage ?? "") }
@@ -67,10 +68,12 @@ struct ContentView: View {
             if let i = model.dayIndex(id) { DayDetailView(day: $model.days[i]) } else { ProjectForm() }
         case .roll(let dayID, let rollID):
             if let i = model.dayIndex(dayID), let r = model.days[i].rolls.firstIndex(where: { $0.id == rollID }) {
-                RollDetailView(roll: $model.days[i].rolls[r], verifications: model.days[i].verifications(for: model.days[i].rolls[r].url))
+                RollDetailView(roll: $model.days[i].rolls[r], dayID: dayID, verifications: model.days[i].verifications(for: model.days[i].rolls[r].url))
             } else { ProjectForm() }
         case .sound(let dayID):
             if let i = model.dayIndex(dayID) { SoundDetailView(day: $model.days[i]) } else { ProjectForm() }
+        case .proxies:
+            ProxyView()
         default:
             ProjectForm()
         }
@@ -88,6 +91,16 @@ struct Sidebar: View {
         @Bindable var model = model
         List(selection: $model.selectedItems) {
             Label("Datos del reporte", systemImage: "doc.text").tag(SidebarItem.project)
+            HStack {
+                Label("Proxies", systemImage: "film.stack")
+                Spacer()
+                if model.proxyQueue.isRunning {
+                    ProgressView(value: model.proxyQueue.overallProgress).frame(width: 44).controlSize(.small)
+                } else if model.proxySettings.autoAfterOffload {
+                    Image(systemName: "eye").foregroundStyle(.secondary).help("Generando proxies al terminar cada copia de Bitmatch")
+                }
+            }
+            .tag(SidebarItem.proxies)
             if model.days.isEmpty {
                 Section("Días de rodaje") {
                     Text("Arrastra aquí el disco del rodaje, uno o varios días, o usa +").font(.callout).foregroundStyle(.secondary)
@@ -149,6 +162,10 @@ struct Sidebar: View {
                             }
                         }
                         .tag(SidebarItem.roll(day: d.id, roll: r.id))
+                        .contextMenu {
+                            Button("Generar proxies de este rollo") { model.makeProxies(dayIDs: [d.id], rollIDs: [r.id]) }
+                            Button("Mostrar en Finder") { NSWorkspace.shared.activateFileViewerSelecting([r.url]) }
+                        }
                     }
                     if !d.sound.isEmpty {
                         Label("Sonido (\(d.soundCount))", systemImage: "waveform").tag(SidebarItem.sound(day: d.id))
@@ -171,12 +188,14 @@ struct Sidebar: View {
                     .contextMenu {
                         Button("Analizar este día") { model.analyze(dayIDs: [d.id]) }.disabled(model.isAnalyzing)
                         Button("Exportar PDF de este día…") { model.exportDayPDF(d.id) }.disabled(!d.analyzed || model.isExporting)
+                        Button("Generar proxies de este día") { model.makeProxies(dayIDs: [d.id]) }.disabled(!model.isConnected(d))
                         Button("Mostrar en Finder") { NSWorkspace.shared.activateFileViewerSelecting([d.url]) }
                         Divider()
                         let many = model.selectedDayIDs.count > 1 && model.selectedDayIDs.contains(d.id)
                         if many {
                             Button("Analizar los \(model.selectedDayIDs.count) días seleccionados") { model.analyze(dayIDs: model.selectedDayIDs) }
                                 .disabled(model.isAnalyzing)
+                            Button("Generar proxies de los \(model.selectedDayIDs.count) días seleccionados") { model.makeProxies(dayIDs: model.selectedDayIDs) }
                         }
                         Button(many ? "Quitar los \(model.selectedDayIDs.count) días seleccionados…" : "Quitar del reporte…", role: .destructive) {
                             model.removeDays(many ? model.selectedDayIDs : [d.id])
@@ -244,6 +263,26 @@ struct MainToolbar: ToolbarContent {
                 .help("Leer clips, sonido y reportes de copia")
             }
 
+            Menu {
+                if let d = selectedDay, let day = model.days.first(where: { $0.id == d }) {
+                    if case .roll(_, let r) = model.selection, let roll = day.rolls.first(where: { $0.id == r }) {
+                        Button("Generar proxies de \(roll.label)") { model.makeProxies(dayIDs: [d], rollIDs: [r]) }
+                    }
+                    Button("Generar proxies de \(day.label)") { model.makeProxies(dayIDs: [d]) }
+                }
+                Button("Generar proxies de todos los días") { model.makeProxiesForAllDays() }
+                Divider()
+                Button("Opciones y cola de proxies…") { model.selection = .proxies }
+                if model.proxyQueue.isRunning {
+                    Button("Cancelar proxies") { model.proxyQueue.cancelAll() }
+                }
+            } label: {
+                Label("Proxies", systemImage: "film.stack")
+            } primaryAction: {
+                model.selection = .proxies
+            }
+            .help("Generar proxies con LUT, recorte y sonido sincronizado")
+
             Button { model.preview() } label: { Label("Vista previa", systemImage: "eye") }
                 .disabled(!model.canExport)
                 .help("Abrir el reporte en el navegador")
@@ -268,7 +307,7 @@ struct StatusBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.isAnalyzing || model.isExporting || model.statusMessage != nil {
+        if model.isAnalyzing || model.isExporting || model.statusMessage != nil || model.proxyQueue.isRunning {
             HStack(spacing: 10) {
                 if model.isAnalyzing {
                     if model.progressTotal > 0 {
@@ -286,6 +325,7 @@ struct StatusBar: View {
                     Text(s)
                 }
                 Spacer()
+                if model.proxyQueue.isRunning { ProxyStatusLine() }
             }
             .font(.callout)
             .padding(.horizontal, 14).padding(.vertical, 8)
@@ -390,6 +430,7 @@ struct DayDetailView: View {
                     Spacer()
                     Button("Analizar este día") { model.analyze(dayIDs: [day.id]) }.disabled(model.isAnalyzing)
                     Button("Exportar PDF del día…") { model.exportDayPDF(day.id) }.disabled(!day.analyzed || model.isExporting)
+                    Button("Generar proxies") { model.makeProxies(dayIDs: [day.id]) }.disabled(!model.isConnected(day))
                 }
             }
 
@@ -497,6 +538,7 @@ struct DayDetailView: View {
 
 struct RollDetailView: View {
     @Binding var roll: FolderEntry
+    let dayID: UUID
     let verifications: [VerificationRecord]
     @Environment(AppModel.self) private var model
     @State private var selectedClip: ClipInfo.ID?
@@ -526,6 +568,7 @@ struct RollDetailView: View {
                         Text(roll.url.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         Spacer()
                         Text("\(roll.clips.count) clips · \(Format.duration(roll.totalDuration)) · \(Format.bytes(roll.totalBytes))")
+                        Button("Generar proxies") { model.makeProxies(dayIDs: [dayID], rollIDs: [roll.id]) }
                     }
                 }
             }
@@ -771,6 +814,7 @@ struct MultiSelectionView: View {
                 .frame(maxHeight: 220)
                 HStack {
                     Button("Analizar") { model.analyze(dayIDs: ids) }.disabled(model.isAnalyzing)
+                    Button("Generar proxies") { model.makeProxies(dayIDs: ids) }
                     Button("Quitar del reporte…", role: .destructive) { model.removeDays(ids) }.disabled(model.isAnalyzing)
                 }
                 .controlSize(.large)

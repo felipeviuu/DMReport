@@ -116,6 +116,7 @@ enum SoundAnalyzer {
 
         // Timecode de inicio a partir de las muestras desde medianoche.
         if let tr = timeReference, let sr = clip.sampleRate, sr > 0 {
+            clip.startSeconds = Double(tr) / Double(sr)
             let fps = parseFPS(clip.fps) ?? 24
             let frames = Int64((Double(tr) / Double(sr) * fps).rounded(.down))
             let dropFrame = clip.fps?.contains("DF") == true

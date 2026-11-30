@@ -7,21 +7,24 @@ enum SidebarItem: Hashable {
     case day(UUID)
     case roll(day: UUID, roll: UUID)
     case sound(day: UUID)
+    case proxies
 }
 
 /// Lo que se guarda (autoguardado y archivos .reportevideo).
 struct ProjectFile: Codable {
-    var version = 2
+    var version = 3
     var project: ProjectInfo
     var days: [DayEntry]
     var thumbnailsPerClip: Int
     var lut: LUTSettings
+    var proxy: ProxySettings
 
-    init(project: ProjectInfo, days: [DayEntry], thumbnailsPerClip: Int, lut: LUTSettings) {
+    init(project: ProjectInfo, days: [DayEntry], thumbnailsPerClip: Int, lut: LUTSettings, proxy: ProxySettings = ProxySettings()) {
         self.project = project
         self.days = days
         self.thumbnailsPerClip = thumbnailsPerClip
         self.lut = lut
+        self.proxy = proxy
     }
 
     init(from d: Decoder) throws {
@@ -30,6 +33,7 @@ struct ProjectFile: Codable {
         days = (try? c.decodeIfPresent([DayEntry].self, forKey: .days)) ?? []
         thumbnailsPerClip = try c.decodeIfPresent(Int.self, forKey: .thumbnailsPerClip) ?? 3
         lut = (try? c.decodeIfPresent(LUTSettings.self, forKey: .lut)) ?? LUTSettings()
+        proxy = (try? c.decodeIfPresent(ProxySettings.self, forKey: .proxy)) ?? ProxySettings()
     }
 }
 
@@ -55,6 +59,26 @@ final class AppModel {
         didSet { ThumbGrader.shared.settings = lut }
     }
 
+    // MARK: Proxies (ver AppModel+Proxies.swift)
+
+    /// Cómo se generan los proxies (se guarda con el proyecto).
+    var proxySettings = ProxySettings() {
+        didSet {
+            if oldValue.autoAfterOffload != proxySettings.autoAfterOffload || oldValue.destinationPath != proxySettings.destinationPath {
+                updateOffloadWatcher()
+            }
+        }
+    }
+    let proxyQueue = ProxyQueue()
+    /// Texto de estado de la vigilancia de copias ("Vigilando 2 discos · revisado 18:40").
+    var watcherNote: String?
+    var proxyEncoders: ProxyPlanner.Encoders?
+    var isPlanningProxies = false
+    @ObservationIgnored var watcherTask: Task<Void, Never>?
+    @ObservationIgnored var seenReports: Set<String> = []
+    /// Rollos con copia verificada que esperan análisis para generar sus proxies.
+    @ObservationIgnored var pendingAutoRolls: [UUID: Set<String>] = [:]
+
     var isAnalyzing = false
     var isExporting = false
     var progressDone = 0
@@ -73,6 +97,10 @@ final class AppModel {
             project.company = d.string(forKey: "company") ?? ""
             project.operatorName = d.string(forKey: "operator") ?? ""
         }
+        proxyQueue.onFinish = { [weak self] done, failed, cancelled in
+            self?.proxyQueueFinished(done: done, failed: failed, cancelled: cancelled)
+        }
+        updateOffloadWatcher()
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.autosaveNow(sync: true) }
         }
@@ -161,7 +189,7 @@ final class AppModel {
     }
 
     private var currentFile: ProjectFile {
-        ProjectFile(project: project, days: days, thumbnailsPerClip: thumbnailsPerClip, lut: lut)
+        ProjectFile(project: project, days: days, thumbnailsPerClip: thumbnailsPerClip, lut: lut, proxy: proxySettings)
     }
 
     func scheduleAutosave() {
@@ -203,6 +231,7 @@ final class AppModel {
         days = file.days
         thumbnailsPerClip = file.thumbnailsPerClip
         lut = file.lut
+        proxySettings = file.proxy
         ThumbGrader.shared.settings = lut
     }
 
@@ -220,6 +249,12 @@ final class AppModel {
 
     /// Un disco o carpeta con días (D01_…, D02_…) agrega cada día; cualquier otra carpeta se agrega como un día.
     func addLocations(_ urls: [URL]) {
+        if let last = addDays(from: urls) { selection = .day(last) }
+    }
+
+    /// Agrega los días de esas carpetas sin cambiar la selección; devuelve el último agregado.
+    @discardableResult
+    func addDays(from urls: [URL]) -> UUID? {
         var last: UUID?
         for url in urls {
             var isDir: ObjCBool = false
@@ -238,7 +273,7 @@ final class AppModel {
             default: return a.url.lastPathComponent.localizedStandardCompare(b.url.lastPathComponent) == .orderedAscending
             }
         }
-        if let last { selection = .day(last) }
+        return last
     }
 
     func removeDay(_ id: UUID) {
@@ -246,7 +281,7 @@ final class AppModel {
         selectedItems = selectedItems.filter { item in
             switch item {
             case .day(let d), .roll(let d, _), .sound(let d): return d != id
-            default: return true
+            case .project, .proxies: return true
             }
         }
         if selectedItems.isEmpty { selection = .project }
@@ -300,7 +335,8 @@ final class AppModel {
 
     func analyze(all: Bool) { analyze(dayIDs: days.filter { all || !$0.analyzed }.map(\.id)) }
 
-    func analyze(dayIDs requested: [UUID]) {
+    /// `then` se llama al terminar sin cancelar (p. ej. para generar los proxies de lo analizado).
+    func analyze(dayIDs requested: [UUID], then: (@MainActor () -> Void)? = nil) {
         guard !isAnalyzing, !requested.isEmpty else { return }
         // Un día cuyo disco no está conectado no se analiza: se perderían sus datos.
         let offline = days.filter { requested.contains($0.id) && !isConnected($0) }
@@ -416,6 +452,7 @@ final class AppModel {
             progressFile = ""
             statusMessage = cancelled ? "Análisis cancelado" : "Listo: \(progressDone) archivos analizados"
             autosaveNow()
+            if !cancelled { then?() }
         }
     }
 
