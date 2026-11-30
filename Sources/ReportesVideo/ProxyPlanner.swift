@@ -15,6 +15,8 @@ struct ProxyJob: Identifiable, Equatable, Sendable {
     var soundFile: String?
     var lutName: String?
     var notes: [String] = []
+    /// De dónde viene (día del reporte o carpeta suelta), para la cola.
+    var sourceLabel: String?
 
     var fileName: String { source.lastPathComponent }
     /// El proxy se escribe con un nombre oculto y se renombra al terminar bien:
@@ -149,10 +151,12 @@ enum ProxyPlanner {
     }
 
     /// <destino>/<carpeta del día>/<carpeta del rollo>/<subcarpetas del clip>/<nombre>.mov
+    /// Si el rollo es la misma carpeta elegida (una tarjeta con los clips sueltos), va una sola vez.
     static func outputURL(for clip: ClipInfo, roll: FolderEntry, day: DayEntry, settings: ProxySettings, destination: URL) -> URL {
-        var dir = destination
-            .appendingPathComponent(safeComponent(day.url.lastPathComponent), isDirectory: true)
-            .appendingPathComponent(safeComponent(roll.url.lastPathComponent), isDirectory: true)
+        var dir = destination.appendingPathComponent(safeComponent(day.url.lastPathComponent), isDirectory: true)
+        if roll.url.standardizedFileURL.path != day.url.standardizedFileURL.path {
+            dir.appendPathComponent(safeComponent(roll.url.lastPathComponent), isDirectory: true)
+        }
         for part in (clip.relativePath as NSString).deletingLastPathComponent.split(separator: "/") where part != "." && part != ".." {
             dir.appendPathComponent(safeComponent(String(part)), isDirectory: true)
         }
@@ -301,7 +305,7 @@ enum ProxyPlanner {
                     if choice != nil, lutFile == nil { notes.append("No se pudo leer el LUT: va sin LUT") }
                     var job = ProxyJob(dayID: day.id, rollID: roll.id, clipID: clip.id, source: source, output: output,
                                        duration: clip.duration, arguments: [], soundFile: snd?.fileName,
-                                       lutName: lutFile == nil ? nil : choice?.name, notes: notes)
+                                       lutName: lutFile == nil ? nil : choice?.name, notes: notes, sourceLabel: day.label)
                     job.arguments = arguments(source: source, partialOutput: job.partialOutput, clip: clip, settings: s,
                                               sound: snd, lutPath: lutFile, encoders: encoders)
                     plan.jobs.append(job)

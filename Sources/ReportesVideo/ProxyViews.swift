@@ -10,6 +10,7 @@ struct ProxyView: View {
         @Bindable var model = model
         Form {
             destinationSection
+            LooseSourceSection()
             formatSection
             colorAndSoundSection
             automaticSection
@@ -211,9 +212,9 @@ struct ProxyView: View {
     // MARK: Generar
 
     @ViewBuilder private var generateSection: some View {
-        Section("Generar") {
+        Section("Desde el reporte") {
             if model.days.isEmpty {
-                Text("Agrega el disco del rodaje para generar sus proxies.").foregroundStyle(.secondary)
+                Text("No hay días en el reporte. Puedes generar desde una tarjeta o carpeta (arriba) sin agregarla.").foregroundStyle(.secondary)
             }
             ForEach(model.days) { d in
                 HStack {
@@ -241,6 +242,73 @@ struct ProxyView: View {
     }
 }
 
+// MARK: - Desde una tarjeta o carpeta
+
+/// Proxies directo desde la tarjeta o un disco, sin agregarlo al reporte.
+struct LooseSourceSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var isTargeted = false
+
+    var body: some View {
+        Section {
+            LabeledContent("Sonido") {
+                HStack {
+                    if let f = model.looseSoundFolder {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(f.lastPathComponent)
+                            Text(DayScanner.volumeName(f.path) + " · " + f.path).font(.caption2).foregroundStyle(.tertiary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .help(f.path)
+                        Button { model.looseSoundFolder = nil } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary).help("Quitar la carpeta de sonido")
+                    } else {
+                        Text(model.proxySettings.audio == .synced ? "Solo el que haya dentro de la carpeta" : "No se usa (el sonido no está en \"sincronizado\")")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Elegir…") { model.chooseLooseSoundFolder() }
+                        .disabled(model.proxySettings.audio != .synced)
+                }
+            }
+            if let p = model.looseProgress {
+                HStack {
+                    if p.total > 0 {
+                        ProgressView(value: Double(p.done), total: Double(p.total))
+                        Text("Leyendo \(p.done) de \(p.total)").monospacedDigit().foregroundStyle(.secondary)
+                    } else {
+                        ProgressView().controlSize(.small)
+                        Text(p.file).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    Button("Cancelar") { model.cancelLooseScan() }
+                }
+            } else {
+                HStack {
+                    Image(systemName: "sdcard").font(.title2).foregroundStyle(isTargeted ? Color.accentColor : .secondary)
+                    Text(isTargeted ? "Suelta para generar los proxies" : "Arrastra aquí la tarjeta o carpeta, o elígela")
+                        .foregroundStyle(isTargeted ? .primary : .secondary)
+                    Spacer()
+                    Button("Elegir carpeta y generar…") { model.makeProxiesFromFolder() }
+                        .disabled(model.proxyBlocker != nil || model.isPlanningProxies)
+                        .controlSize(.large)
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+                .dropDestination(for: URL.self) { urls, _ in
+                    let folders = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+                    guard !folders.isEmpty, model.proxyBlocker == nil else { return false }
+                    model.makeLooseProxies(folders: folders)
+                    return true
+                } isTargeted: { isTargeted = $0 }
+            }
+        } header: {
+            Text("Desde una tarjeta o carpeta")
+        } footer: {
+            Text("Genera los proxies directo desde la tarjeta de la cámara o cualquier carpeta, sin agregarla al reporte: solo lee los datos de los clips (sin miniaturas). Usa el mismo formato, LUT y nombre de abajo. Si eliges la carpeta del sonido, cada clip lleva su WAV por timecode.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
 // MARK: - Cola
 
 struct ProxyQueueSection: View {
@@ -257,7 +325,7 @@ struct ProxyQueueSection: View {
                     Text("\(q.doneCount) de \(q.items.filter { $0.status != .cancelled }.count)").monospacedDigit().foregroundStyle(.secondary)
                 }
                 ForEach(q.items.reversed().filter { !$0.status.isFinished } + q.items.filter { $0.status.isFinished }.reversed()) { item in
-                    ProxyRow(item: item, dayLabel: model.days.first { $0.id == item.job.dayID }?.label)
+                    ProxyRow(item: item, dayLabel: model.days.first { $0.id == item.job.dayID }?.label ?? item.job.sourceLabel)
                 }
             }
         } header: {

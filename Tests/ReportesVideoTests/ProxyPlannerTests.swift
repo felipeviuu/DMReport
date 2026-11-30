@@ -233,6 +233,14 @@ struct OutputTests {
         #expect(url.path == "/Volumes/SSD/Proxies/D08_20261126/Main_A014APFV/A014C001_290613_APFV.mov")
     }
 
+    @Test("Una tarjeta con los clips sueltos no repite su nombre: destino / tarjeta / clip.mov")
+    func looseCardNotDoubled() {
+        var day = Fixture.day(clips: [Fixture.clip()])
+        day.url = day.rolls[0].url
+        let url = ProxyPlanner.outputURL(for: day.rolls[0].clips[0], roll: day.rolls[0], day: day, settings: Fixture.settings(), destination: Fixture.destination)
+        #expect(url.path == "/Volumes/SSD/Proxies/Main_A014APFV/A014C001_290613_APFV.mov")
+    }
+
     @Test("Con escena y toma en el nombre, sin barras")
     func sceneTake() {
         var c = Fixture.clip()

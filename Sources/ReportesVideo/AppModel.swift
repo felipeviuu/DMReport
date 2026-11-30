@@ -78,6 +78,10 @@ final class AppModel {
     @ObservationIgnored var seenReports: Set<String> = []
     /// Rollos con copia verificada que esperan análisis para generar sus proxies.
     @ObservationIgnored var pendingAutoRolls: [UUID: Set<String>] = [:]
+    /// Proxies desde una tarjeta o carpeta que no está en el reporte: carpeta de sonido elegida y avance de la lectura.
+    var looseSoundFolder: URL?
+    var looseProgress: LooseProxySource.Progress?
+    @ObservationIgnored var looseTask: Task<Void, Never>?
 
     var isAnalyzing = false
     var isExporting = false

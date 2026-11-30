@@ -271,6 +271,8 @@ struct MainToolbar: ToolbarContent {
                     Button("Generar proxies de \(day.label)") { model.makeProxies(dayIDs: [d]) }
                 }
                 Button("Generar proxies de todos los días") { model.makeProxiesForAllDays() }
+                    .disabled(model.days.isEmpty)
+                Button("Generar proxies desde una tarjeta o carpeta…") { model.makeProxiesFromFolder() }
                 Divider()
                 Button("Opciones y cola de proxies…") { model.selection = .proxies }
                 if model.proxyQueue.isRunning {

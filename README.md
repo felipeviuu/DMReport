@@ -54,6 +54,17 @@ En la barra lateral, **Proxies** tiene las opciones y la cola.
 
 Los proxies conservan el timecode del clip. Un proxy a medias nunca queda con el nombre final: si se cancela o falla, se borra. Con **No rehacer los proxies que ya existen**, volver a generar solo hace los que faltan.
 
+### Desde una tarjeta o carpeta, sin agregarla al reporte
+
+En **Proxies → Desde una tarjeta o carpeta**, arrastra la tarjeta de la cámara (o cualquier carpeta) o usa **Elegir carpeta y generar…**. También está en el menú **Proxies** de la barra de herramientas.
+
+- La app solo lee los datos de los clips, sin miniaturas, así que empieza a generar en segundos. No se agrega nada al reporte.
+- **Sonido:** elige la carpeta o tarjeta del grabador y cada clip lleva su WAV por timecode. Si no eliges una, usa el sonido que haya dentro de la carpeta; si no hay, el audio de cámara.
+- Usa el mismo destino, formato, LUT y nombre que el resto de los proxies. Queda `Proxies/<tarjeta>/<rollo>/clip.mov`; si eliges directamente la carpeta del rollo, `Proxies/<rollo>/clip.mov`.
+- Un disco con días (`D01_…`, `D02_…`) se separa por día, con el sonido de cada uno.
+
+Leer directo de la tarjeta evita esperar la copia al disco y el cuello de botella del HDD: la tarjeta y un SSD de destino son mucho más rápidos.
+
 ### Proxies durante el offload
 
 Activa **Generar proxies al terminar cada copia de Bitmatch**. Mientras la app está abierta, cada 15 segundos revisa los discos del reporte:

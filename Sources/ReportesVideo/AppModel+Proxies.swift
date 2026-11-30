@@ -61,19 +61,22 @@ extension AppModel {
     }
 
     private func queueProxies(dayIDs: [UUID], rollIDs: Set<UUID>?) {
-        guard let ffmpeg = Tools.ffmpeg, let destination = proxySettings.destinationURL else { return }
         // El WAV de cada clip se vuelve a elegir con las reglas actuales (p. ej. sonido directo antes que
         // ambiente) en días analizados con una versión anterior. No toca la escena/toma escrita a mano.
         for i in days.indices where dayIDs.contains(days[i].id) && days[i].analyzed {
             SceneMatcher.apply(to: &days[i])
         }
-        let selected = days.filter { dayIDs.contains($0.id) }
+        planAndEnqueue(days.filter { dayIDs.contains($0.id) }, rollIDs: rollIDs)
+    }
+
+    /// Arma los trabajos fuera del hilo principal (revisa archivos y prepara el LUT) y los pone en cola.
+    private func planAndEnqueue(_ selected: [DayEntry], rollIDs: Set<UUID>?, label: String? = nil) {
+        guard let ffmpeg = Tools.ffmpeg, let destination = proxySettings.destinationURL else { return }
         let settings = proxySettings, projectLUT = lut
         isPlanningProxies = true
         Task {
             if proxyEncoders == nil { proxyEncoders = await ProxyEngine.detectEncoders(ffmpeg: ffmpeg) }
             let encoders = proxyEncoders ?? .all
-            // Revisar archivos y preparar el LUT lee discos: fuera del hilo principal.
             let plan = await Task.detached(priority: .userInitiated) {
                 let staging = LUTStaging()
                 return ProxyPlanner.plan(days: selected, rollIDs: rollIDs, settings: settings, projectLUT: projectLUT,
@@ -85,8 +88,87 @@ extension AppModel {
             parts.append(added == 1 ? "1 proxy en cola" : "\(added) proxies en cola")
             if plan.skippedExisting > 0 { parts.append("\(plan.skippedExisting) ya existían") }
             if plan.skippedNoFile > 0 { parts.append("\(plan.skippedNoFile) clips no encontrados (¿disco desconectado?)") }
-            statusMessage = "Proxies: " + parts.joined(separator: " · ")
+            if plan.jobs.isEmpty, plan.skippedExisting == 0, plan.skippedNoFile == 0 { parts = ["no se encontraron clips"] }
+            statusMessage = "Proxies" + (label.map { " de \($0)" } ?? "") + ": " + parts.joined(separator: " · ")
         }
+    }
+
+    // MARK: Desde una tarjeta o carpeta (sin agregarla al reporte)
+
+    func makeProxiesFromFolder() {
+        if let blocker = proxyBlocker {
+            errorMessage = blocker
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Generar proxies"
+        panel.message = "Elige la tarjeta, el disco o las carpetas con los clips. No se agregan al reporte."
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        makeLooseProxies(folders: panel.urls)
+    }
+
+    func makeLooseProxies(folders: [URL]) {
+        if let blocker = proxyBlocker {
+            errorMessage = blocker
+            return
+        }
+        guard looseTask == nil else {
+            errorMessage = "Espera a que termine de leer la carpeta anterior."
+            return
+        }
+        let sources = folders.map { DayEntry(url: $0) }
+        if let problem = ProxyPlanner.destinationProblem(proxySettings.destinationURL, days: sources) {
+            errorMessage = problem
+            return
+        }
+        if let sf = looseSoundFolder, !FileManager.default.fileExists(atPath: sf.path) {
+            errorMessage = "La carpeta de sonido (\(sf.lastPathComponent)) no está disponible. Conecta el disco o quítala."
+            return
+        }
+        let sound = looseSoundFolder
+        let label = folders.count == 1 ? folders[0].lastPathComponent : "\(folders.count) carpetas"
+        looseProgress = LooseProxySource.Progress(done: 0, total: 0, file: "Revisando \(label)…")
+        let report = looseProgressReporter()
+        looseTask = Task { [weak self] in
+            let days = await Task.detached(priority: .userInitiated) {
+                await LooseProxySource.load(folders: folders, soundFolder: sound, progress: report)
+            }.value
+            guard let self else { return }
+            let cancelled = Task.isCancelled
+            self.looseTask = nil
+            self.looseProgress = nil
+            if cancelled {
+                self.statusMessage = "Lectura de \(label) cancelada"
+                return
+            }
+            self.planAndEnqueue(days, rollIDs: nil, label: label)
+        }
+    }
+
+    private func looseProgressReporter() -> @Sendable (LooseProxySource.Progress) -> Void {
+        { [weak self] p in
+            Task { @MainActor [weak self] in
+                if self?.looseTask != nil { self?.looseProgress = p }
+            }
+        }
+    }
+
+    func cancelLooseScan() {
+        looseTask?.cancel()
+    }
+
+    func chooseLooseSoundFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Usar este sonido"
+        panel.message = "Elige la carpeta (o tarjeta del grabador) con los WAV para sincronizar por timecode"
+        if let f = looseSoundFolder { panel.directoryURL = f }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        looseSoundFolder = url
     }
 
     func proxyQueueFinished(done: Int, failed: Int, cancelled: Bool) {
